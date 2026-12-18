@@ -1,0 +1,581 @@
+Assignment-10_CAT_0004
+Explanation Video: A10-Cat004.mp4
+Assignment 10: Bechedaw.com -
+Community Buy & Sell Marketplace
+Dear Candidates,
+We are pleased to inform you that you have successfully passed the first round of the
+selection process. Your application and skills have impressed us, and we are excited to
+move forward with you in the next stages. We are excited to have you explore this
+opportunity with us.
+This project is designed to assess your skills, creativity, and problem-solving abilities. It will
+help us understand how you approach challenges and your ability to deliver high-quality
+solutions.
+Project Name
+Bechedaw.com - Community Buy & Sell Marketplace for Pre-Owned Goods
+Project Overview and Discussion
+What is Bechedaw.com?
+Bechedaw.com is a full-stack, role-based community marketplace where users can buy and
+sell pre-owned products. It provides a trusted, organized digital space for community
+members to list products they no longer need and discover affordable second-hand goods
+in their area.
+The platform eliminates the chaos of fragmented social media buy-and-sell groups by
+offering a centralized, verified, and searchable marketplace with secure payments, seller
+verification, buyer reviews, and full admin oversight.
+Why Should We Develop This Project?
+Buying and selling pre-owned goods through social media groups, informal chat platforms,
+and unverified networks introduces serious problems:
+● No trust or verification: buyers cannot verify sellers, product conditions, or
+legitimacy. ● No structured search: finding a specific product at a specific price range is nearly
+impossible.
+● No secure payment: transactions are often cash-based or risky manual transfers.
+● No analytics or accountability: admins have no visibility into fraudulent behavior.
+Bechedaw.com solves these problems with:
+● A verified seller system (admin approval required before selling).
+● A moderated listing approval system.
+● Advanced search, filtering, and category browsing.
+● Secure online payment through an integrated gateway.
+● Buyer reviews and rating-based seller trust scores.
+● Admin-controlled user management, and platform analytics.
+● An AI-powered shopping assistant that helps users find products faster.
+How Does the System Work?
+The platform has three stakeholders:
+● Admin: Manages the entire platform, including users, sellers, listings,transactions,
+and platform analytics.
+● User (Buyer): Registers to browse the marketplace, purchase products, save
+favorites, leave reviews, and track orders.
+● Seller: A verified account type created through registration or admin promotion.
+Sellers create listings, manage inventory, handle sales, and also have buyer
+capabilities.
+Registration Flow for Sellers
+1. A visitor registers on Bechedaw.com and selects "I want to Sell" during registration.
+2. The account is created with the Seller role and a pending seller status.
+3. The Admin reviews the seller application and approves or rejects it.
+4. Once approved, the seller gains access to listing creation and the seller dashboard.
+5. Admin can also promote any existing user to seller at any time.
+Example Workflow
+1. A seller (after approval) creates a listing for a product (title, images, price, condition,
+category, location).
+2. The listing goes into a pending state until the admin approves it.
+3. Once approved, the listing becomes visible on the public marketplace.
+4. A buyer searches for the product, views details, and clicks Buy Now.
+5. The buyer completes secure payment through Stripe or SSLCommerz.
+6. The backend verifies the payment and creates an order with Paid status.
+7. The seller receives the order and ships or delivers the product.
+8. Once received, the buyer marks the order as completed.
+9. The buyer leaves a rating and review for the seller.
+Similar Websites / Design References ● https://www.bikroy.com/
+● https://www.olx.com/
+● https://www.ebay.com/
+● https://www.facebook.com/marketplace/
+Use these platforms as references for understanding listing presentation, category
+structure, and marketplace UX. Do not directly copy their layouts or designs.
+Ensure the Following Things to Get 100% Marks
+● Include at least 20 meaningful commits on the client side and 12 meaningful
+commits on the server side, with descriptive commit messages.
+● Include a README file with the project name, purpose, live URL, key features, test
+credentials for all three roles, and npm packages used.
+● Secure frontend configuration keys using environment variables.
+● Secure your MongoDB credentials and third-party API keys using environment
+variables.
+● Create a professional design that attracts recruiters. Ensure proper color contrast,
+alignment, spacing, and consistency.
+● Avoid generic designs. Your website should have a unique visual identity and a
+professional appearance.
+● If your project is found similar to any previous module, conceptual session, or
+assignment project, you will receive 0 and may miss the opportunity for upcoming
+rewards.
+Deployment Guidelines
+If your deployment is not working correctly, you will receive 0 and may miss the
+opportunity for upcoming rewards.
+● Ensure that your server works perfectly in production without CORS, 404, or 504
+errors.
+● Ensure that your live link works correctly and does not display errors when landing
+on the website.
+● Ensure that refreshing any route does not result in an error.
+● Logged-in users must not be redirected to the login page when refreshing a private
+route.
+● Ensure that authentication and authorization work correctly in production for all
+three roles.
+● Ensure that payment functionality works correctly in the deployed environment.
+Data Design (Logical Structure)
+The platform will use 8 MongoDB collections. Each collection and its purpose is defined
+below.
+1. users Stores all platform accounts (admin, user, seller).
+Fields: _id, name, email, password, profileImage, phone, address, role (admin | user | seller),
+sellerStatus (pending | approved | rejected; only relevant when role = seller), businessName,
+businessDescription, isBanned, wishlist (array of listing IDs), createdAt, updatedAt.
+2. categories
+Stores product categories such as Electronics, Furniture, Vehicles, Books, Fashion, Home
+Appliances, etc.
+Fields: _id, name, description, image, isActive, createdAt.
+3. listings
+Stores each product listing created by sellers.
+Fields: _id, title, description, images[], price, categoryId, condition (new | like-new | used |
+refurbished), location, sellerId, status (pending | approved | rejected | sold | active),
+isFeatured, views, createdAt, updatedAt.
+4. orders
+Tracks purchase orders placed by buyers.
+Fields: _id, buyerId, sellerId, listingId, amount, status (pending | confirmed | shipped |
+delivered | cancelled | refunded), paymentStatus (unpaid | paid | failed | refunded),
+shippingAddress, createdAt, updatedAt.
+5. payments
+Stores payment transaction records for each order.
+Fields: _id, orderId, transactionId (unique), amount, method, status (pending | paid | failed |
+refunded), gatewayResponse, createdAt.
+6. reviews
+Stores buyer feedback for completed orders.
+Fields: _id, orderId (unique), reviewerId, sellerId, listingId, rating (1-5), comment, createdAt.
+8. sellerApplications
+Stores seller registration requests awaiting admin approval.
+Fields: _id, userId, businessName, businessDescription, nidOrDocument, status (pending |
+approved | rejected), reviewedBy, reviewedAt, createdAt.
+Logical Design Note ● users stores all roles with a single role field (admin | user | seller) and sellerStatus for
+seller-specific approval tracking.
+● Seller accounts become fully functional only after sellerStatus = approved.
+● Users own listings as sellers; listings belong to categories; orders reference a buyer
+(user), a seller (user with seller role), and a listing; payments reference an order;
+reviews reference a completed order;
+● sellerApplications is a dedicated collection to keep the approval workflow clean and
+auditable.
+Layout & Page Structure
+1. Navbar Requirements
+● Display the Bechedaw.com logo and website name.
+● Include navigation links: Home, Browse Listings, Categories, About Us, Contact.
+● Include a search bar to find products.
+● Display Login and Register buttons for unauthenticated users.
+● After login, display the user's profile image and a dropdown menu containing:
+○ Dashboard link (role-specific)
+○ My Listings (only for sellers)
+○ My Orders
+○ Profile Settings
+○ Logout
+● The navbar must be fully responsive with a mobile-friendly hamburger menu.
+2. Footer Requirements
+● Bechedaw.com logo and a short description.
+● Quick navigation links.
+● Links to important pages such as About Us, Contact, and Terms.
+● Contact information and social media links (use the new X logo, not the old Twitter
+bird).
+● Copyright information.
+● A newsletter subscription section (UI only).
+3. Main Layout & Pages
+Create the following pages:
+● Home Page
+● Browse Listings Page
+● Listing Details Page
+● Category Page
+● About Us Page
+● Contact Page
+● Login Page
+● Register Page (with role selection: Buy or Sell)
+● Become a Seller Page (for existing users)
+● User Dashboard ● Seller Dashboard
+● Admin Dashboard
+● Not Found (404) Page
+● Unauthorized Access Page
+Ensure that private pages are accessible only to authenticated users with the appropriate
+role.
+Authentication System
+Implement authentication using BetterAuth with the MongoDB adapter.
+1. Registration
+● Users register with name, email, password, profile image, and role selection (Buy or
+Sell).
+● If the user selects Buy: role = user, and the account is active immediately.
+● If the user selects Sell: role = seller and sellerStatus = pending. The account can log
+in but cannot create listings until the admin approves it.
+● All required fields must be validated.
+● Email addresses must be unique.
+● Implement password validation (minimum 6 characters, at least one uppercase and
+one lowercase letter).
+● Display appropriate success and error messages.
+2. Login
+● Users can log in using their registered email and password.
+● Implement Google social login (optional).
+● Display meaningful error messages for invalid credentials.
+● Maintain authenticated sessions after page reloads.
+● Implement secure logout functionality.
+3. Become a Seller (Upgrade Flow)
+● A user can visit the Become a Seller page and submit a seller application (business
+name, description, NID/document upload).
+● The application is stored in the sellerApplications collection with status = pending.
+● Admin reviews the application and either approves or rejects it.
+● On approval, the user's role becomes seller and sellerStatus = approved.
+● On rejection, the user stays as a user and receives a rejection notification.
+4. Authentication & Authorization
+● Implement role-based access control (RBAC) for Admin, User, and Seller.
+● Unauthorized users must not access protected routes or APIs.
+● Protect backend APIs using JWT verification middleware and role checks.
+● Prevent users from accessing other users' resources by manipulating frontend
+routes or payloads. ● Pending sellers must not be able to create listings or access seller-only APIs.
+Home Page
+1. Hero Section
+● Attractive banner related to buying and selling pre-owned goods.
+● Meaningful heading and description explaining the platform.
+● Primary CTA: "Start Selling".
+● Secondary CTA: "Explore Listings".
+● Use relevant imagery and a strong visual layout.
+2. Featured Listings (Dynamic Section)
+Display featured approved listings from the database. Each listing card must include:
+● Listing image
+● Title
+● Short description
+● Price
+● Category
+● Condition badge
+● Seller location
+● View Details button
+The data must be loaded dynamically from the backend. Display a skeleton loader while
+fetching and an appropriate empty state if no listings exist.
+3. How Bechedaw.com Works
+Explain the platform in four steps:
+1. Create your account (as Buyer or Seller).
+2. List your product or browse listings.
+3. Complete a secure transaction.
+4. Receive your product and leave a review.
+Use icons or simple illustrations.
+4. Additional Home Page Sections
+Section 1: Popular Categories
+Display interactive category cards such as Electronics, Furniture, Vehicles, Books, Fashion,
+and Home Appliances.
+Section 2: Why Choose Bechedaw.com?
+Highlight the following benefits:
+● Verified Sellers ● Moderated Listings
+● Secure Payments
+● Community Reviews
+● AI Shopping Assistant
+5. Additional Requirements
+● Display customer testimonials dynamically if available.
+● Include a CTA section encouraging users to start selling.
+● Implement animations with Framer Motion or Motion.
+● Add smooth scrolling and appropriate hover interactions.
+● Maintain a consistent design throughout the homepage.
+Dashboard Layout
+Each stakeholder must have a separate dashboard with role-specific navigation and
+permissions. The dashboard must have a responsive sidebar, header, profile section, and
+main content area.
+1. User (Buyer) Dashboard
+Dashboard Route: /dashboard/user
+A. Dashboard Overview
+Display:
+● Total Orders placed
+● Total Amount Spent
+● Wishlist Count
+● Recent Orders
+● Recent Reviews
+B. My Orders
+Route: /dashboard/user/orders
+● Display all orders placed by the user.
+● Show order ID, listing title, amount, payment status, and order status.
+● Allow viewing order details.
+● Allow downloading a payment receipt (optional).
+● Allow marking orders as delivered once received.
+● Allow leaving a review for delivered orders.
+C. Order Details
+Route: /dashboard/user/orders/[id]
+● Show listing details, seller info, amount, payment status, and order timeline.
+● Show a "Mark as Delivered" action after the seller ships the item.
+● Show a "Leave a Review" action once the order is delivered.
+● Show a download receipt button for paid orders. E. My Reviews
+Route: /dashboard/user/reviews
+● Display reviews submitted by the user.
+● Only allow reviewing delivered orders.
+● Prevent duplicate reviews for the same order.
+F. Become a Seller
+Route: /dashboard/user/become-seller
+● Provide a form to submit a seller application.
+● Show application status if one already exists (pending, approved, or rejected).
+● If approved, redirect to the seller dashboard.
+G. Profile Management
+Route: /dashboard/user/profile
+● Display user profile information.
+● Allow updating name, profile image, phone number, and address.
+2. Seller Dashboard
+Dashboard Route: /dashboard/seller
+Important: Only sellers with sellerStatus = approved can access this dashboard. Pending
+sellers see a status page instead.
+A. Dashboard Overview
+Display:
+● Total Listings (active, pending, sold)
+● Total Orders Received
+● Total Sales Revenue
+● Pending Shipments
+● Recent Orders
+B. My Listings
+Route: /dashboard/seller/listings
+● Display all listings created by the seller.
+● Show title, price, status, views, and created date.
+● Allow editing and deleting listings.
+● Deleting a listing with existing orders must not affect historical records.
+C. Create Listing Route: /dashboard/seller/listings/create
+Form fields: Title, Description, Category, Condition, Price, Location, and Images.
+● Save the listing as pending for admin approval.
+D. Edit Listing
+Route: /dashboard/seller/listings/[id]/edit
+● Allow updating listing details and images.
+● Handle listings with existing confirmed orders carefully.
+E. My Sales (Seller View)
+Route: /dashboard/seller/sales
+● Display all orders received for the seller's listings.
+● Show buyer information, amount, payment status, and order status.
+● Allow marking orders as shipped and delivered.
+F. My Purchases (Seller also as Buyer)
+Route: /dashboard/seller/purchases
+● Display orders placed by the seller as a buyer.
+● Provide the same features as the user's My Orders page.
+G. Profile Management
+Route: /dashboard/seller/profile
+● Display seller business information and personal details.
+● Allow updating business name, business description, contact info, and profile image.
+3. Admin Dashboard
+Dashboard Route: /dashboard/admin
+A. Dashboard Overview
+Display aggregate statistics:
+● Total Users
+● Total Sellers (pending + approved)
+● Total Listings (active, pending, sold)
+● Total Orders
+● Total Revenue
+● Monthly listing and order trends
+Use MongoDB aggregation pipelines for these statistics.
+B. Manage Users Route: /dashboard/admin/users
+● View all user role accounts.
+● Search users by name or email.
+● View user details and their orders.
+● Ban or unban users.
+● Promote a user to seller.
+C. Manage Sellers
+Route: /dashboard/admin/sellers
+● View all seller role accounts.
+● Filter by sellerStatus (pending, approved, rejected).
+● Review pending seller applications.
+● Approve or reject seller applications.
+● Suspend or ban approved sellers.
+● View each seller's listings and sales.
+D. Manage Listings
+Route: /dashboard/admin/listings
+● View all listings across the platform.
+● Search, filter, and sort listings.
+● Approve or reject pending listings.
+● Feature or unfeature listings.
+● Remove inappropriate listings.
+E. Manage Categories
+Route: /dashboard/admin/categories
+● Provide full CRUD on categories.
+● Fields: name, description, image, isActive.
+● Prevent deletion of categories that have listings attached.
+F. Manage Orders
+Route: /dashboard/admin/orders
+● View all orders across the platform.
+● Search by order ID or user.
+● Filter by status, payment status, and date.
+● View order details.
+● Handle refund requests.
+G. Manage Transactions
+Route: /dashboard/admin/transactions
+● View all payment transactions.
+● Show transaction ID, order ID, buyer, seller, amount, method, and status. ● Monitor platform-wide revenue.
+I. Manage Reviews
+Route: /dashboard/admin/reviews
+● View all reviews across the platform.
+● Remove abusive or fraudulent reviews.
+Payment Integration
+Integrate Stripe or SSLCommerz to handle online payments.
+Payment Workflow
+1. A buyer selects a listing and clicks Buy Now.
+2. The buyer is redirected to the checkout page and confirms the shipping details.
+3. The buyer is redirected to the payment gateway.
+4. After successful payment, the gateway returns to the backend callback route.
+5. The backend verifies the payment response server-side.
+6. A payment record is created in the payments collection with a unique transaction
+ID.
+7. The related order is updated with paymentStatus: paid and status: confirmed.
+8. The seller receives the order in their dashboard.
+9. The seller ships or delivers the product and marks the order as shipped.
+10. The buyer marks the order as delivered.
+11. The buyer can now leave a review.
+Payment Requirements
+● Store transaction information in the payments collection.
+● Generate a unique transaction ID for every payment.
+● Maintain payment statuses: pending, paid, failed, refunded.
+● Prevent duplicate payment processing for the same order.
+● Verify all payment responses on the backend.
+● Only update payment status after successful server-side verification.
+● Display payment history in the user, seller, and admin dashboards.
+● The backend must retrieve the final amount from the database and never trust
+frontend-supplied values.
+● Customers must not be able to initiate payment for cancelled or invalid orders.
+● Prevent multiple successful payments against the same order.
+AI Integration (Mandatory)
+A detailed AI-powered feature is included as Challenge 1 below. It is mandatory for every
+student to implement.
+Additional Requirements 1. Loading Page
+● Implement skeleton loaders or spinners while fetching data.
+● Display loading states during authentication, listing creation, and payment
+processing.
+● Avoid blank screens during data loading.
+2. Error Page
+● Create a custom 404 Not Found page.
+● Create a meaningful unauthorized access page.
+● Display user-friendly error messages when API requests fail.
+● Provide a button to return to the homepage.
+3. Form Validation
+● Validate all forms on both frontend and backend.
+● Display meaningful validation messages.
+● Validate price, images, and category selection for listings.
+● Ensure prices cannot be manipulated from the frontend.
+4. Notifications
+● Display toast notifications for successful and failed operations.
+● Notify sellers when their listing is approved or rejected.
+● Notify users when their seller application is approved or rejected.
+● Notify sellers when an order is placed.
+● Notify buyers when a payment is successful.
+● Display order status updates in the dashboard.
+5. Responsive Design
+● The website must work on mobile, tablet, and desktop devices.
+● Dashboard tables must remain usable on smaller screens.
+● Forms, cards, charts, and navigation must adapt to different screen sizes.
+UI Design Requirements
+● Create a unique visual identity for Bechedaw.com.
+● Use a professional color palette suitable for a modern marketplace.
+● Maintain consistent typography and spacing.
+● Use the same button styles throughout the website.
+● Keep the navbar logo and headings consistent across all pages.
+● Use grid layouts with equal image dimensions.
+● Keep all cards equal in height and width, especially listing and category cards.
+● Use high-quality images relevant to products and community life.
+● Avoid excessive gradients, unnecessary animations, and cluttered layouts.
+● Use consistent border radius, shadows, and spacing.
+● Make all pages responsive. ● Use the new X logo instead of the old Twitter bird.
+● Provide appropriate hover effects and interaction feedback.
+Dashboard UI Requirements
+● Responsive dashboard sidebar and navigation.
+● Consistent color theme across all three dashboards.
+● Full-width dashboard layout.
+● Charts and graphs for data visualization.
+● User profile section in the header.
+● Consistent table and card designs.
+● Search and filter sections where applicable.
+● Proper empty states and loading states.
+● Confirmation dialogs for important actions such as deleting listings or cancelling
+orders.
+Design Resources
+● https://uiverse.io/
+● https://devmeetsdevs.com/
+● https://bootcamp.uxdesign.cc/free-images-and-resources-collection-for-website-
+c77f2fc46ce5
+● https://themeforest.net/
+● https://codecanyon.net/
+Challenge Requirements
+Challenge 1: AI-Powered Shopping Assistant (Mandatory AI Integration)
+Build an AI-powered shopping assistant named Bechedaw Assistant that helps users
+discover products, understand listings, and get answers about the platform.
+Technology: Google Gemini API (default). Students may use any other suitable AI provider
+(for example, OpenAI or Anthropic) if they prefer.
+Required Features
+● A conversational chat interface on the frontend.
+● Users can describe what they are looking for (for example, "I need a used iPhone
+under 30,000 BDT in Dhaka").
+● The AI should analyze the request and recommend suitable listings from the actual
+platform data.
+● The AI can suggest categories and help users understand listing conditions, pricing,
+and buying/selling processes.
+● The AI should answer frequently asked questions about buying, selling, payments,
+and reviews.
+● The AI must not invent listings, prices, or availability.
+● The chat interface must include loading indicators.
+● Handle API errors gracefully. Security Requirements
+● AI API keys must be stored in backend environment variables only.
+● All AI calls must be routed through the backend.
+● The assistant should only receive platform data that is safe to expose.
+Documentation Reference: https://ai.google.dev/gemini-api/docs
+Challenge 2: Advanced Search, Filtering, Sorting, and Pagination
+Implement advanced search functionality for listings.
+Requirements
+● Search listings by title and description.
+● Filter listings by category.
+● Filter listings by price range (min and max).
+● Filter listings by condition.
+● Filter listings by location.
+● Sort listings by price (Low to High and High to Low).
+● Sort listings by newest and by popularity (views).
+● Implement pagination. ( Minimum in 2 page)
+● All search, filtering, sorting, and pagination must be handled through backend API
+queries using MongoDB query operators, not by filtering already-loaded frontend
+data.
+Challenge 3: JWT Token Verification and Role-Based Authorization
+Implement secure JWT-based authentication and authorization for all three roles.
+Requirements
+● Generate and maintain authentication tokens using BetterAuth.
+● Send the appropriate token with protected API requests.
+● Verify JWT tokens on the Express backend using a secure verification method
+compatible with BetterAuth.
+● Implement middleware to verify authenticated users.
+● Implement role-based middleware for Admin, User, and Seller.
+● Enforce that pending sellers cannot access seller-only APIs.
+● Prevent users from accessing resources belonging to other users or other sellers.
+● Ensure protected APIs cannot be accessed by modifying frontend routes or request
+payloads.
+Documentation Reference: https://www.better-auth.com/docs/plugins/jwt
+Challenge 4: Advanced Analytics with MongoDB Aggregation Pipeline
+Use MongoDB aggregation pipelines to generate dashboard statistics for all three
+dashboards.
+Requirements ● Calculate total listings, orders, and revenue per seller.
+● Calculate monthly revenue trends.
+● Calculate the distribution of listing statuses (active, pending, sold).
+● Display the most popular categories by listing count.
+● Display monthly order trends.
+● Generate platform-wide statistics for the Admin dashboard.
+● Generate pending seller application counts and approval trends.
+● Use aggregation operators such as $match, $group, $project, $lookup, and $sort.
+● All statistics must be generated on the backend using aggregation pipelines, not
+calculated on the frontend.
+Tech Stack
+Frontend
+● Next.js (App Router)
+● HeroUI / DaisyUI / ShadCN UI
+● TypeScript / JavaScript
+● Tailwind CSS
+● Framer Motion / Motion
+Authentication & Authorization
+● BetterAuth
+● MongoDB Adapter
+● JWT with Role-Based Authentication
+Backend
+● Express.js
+● MongoDB
+● TypeScript / JavaScript
+● Modular Pattern
+Payment Method
+● Stripe / SSLCommerz
+AI Integration
+● Google Gemini API (or any other suitable AI provider)
+What to Submit
+● Admin Email:
+● Admin Password:
+● Live Site Link:
+● GitHub Repository (Server):
+● GitHub Repository (Client): Optional Requirements (For Distinction)
+Add a minimum of 2-5 optional requirements so that energetic students can differentiate
+their projects from others. These will not carry any marks.
+● Real-Time Messaging: In-app chat between buyer and seller on a listing.
+● Wishlist / Save for Later: Save favorite listings to view and buy later (already
+included in the buyer dashboard; extend with notifications on price drops).
+● PDF Invoice / Receipt Generation: Downloadable PDF receipts for successful orders.
+● Featured Listings: Sellers can promote a listing for higher visibility.
+● Email Notifications: Automated email notifications for order confirmations, payment
+success, listing approvals, and seller application decisions.
+Important Notes
+● Three roles exist: Admin, User, and Seller. RBAC must strictly separate them.
+● A new user can register as either a Buyer (User) or a Seller. Seller accounts require
+admin approval before listing products.
+● An existing user can apply to become a seller through the Become a Seller page.
+● A listing must go through the admin approval process before appearing in the public
+marketplace.
+● Orders move through the status flow: pending, confirmed, shipped, delivered, or
+cancelled/refunded.
+● Payment status is managed separately from order status.
+● A review can only be submitted for a delivered order, and only once per order.
+● Admin must be able to ban users, suspend sellers, verify accounts, and manage all
+listings.
+● Prevent duplicate payments, duplicate reviews, and unauthorized actions at all
+levels.

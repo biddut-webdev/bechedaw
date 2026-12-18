@@ -1,0 +1,18 @@
+{
+  "name": "bechedaw",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bechedaw client and server workspace",
+  "scripts": {
+    "install:all": "npm --prefix client install && npm --prefix server install",
+    "dev:client": "npm --prefix client run dev",
+    "dev:server": "npm --prefix server run dev",
+    "build:client": "npm --prefix client run build",
+    "build:server": "npm --prefix server run build",
+    "typecheck:client": "npm --prefix client run typecheck",
+    "typecheck:server": "npm --prefix server run typecheck",
+    "lint:client": "npm --prefix client run lint",
+    "lint:server": "npm --prefix server run lint",
+    "check:server-config": "npm --prefix server run check:config"
+  }
+}
