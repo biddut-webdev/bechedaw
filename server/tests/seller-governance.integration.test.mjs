@@ -1,0 +1,377 @@
+import "dotenv/config";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MongoClient, ObjectId } from "mongodb";
+import { ConnectionString } from "mongodb-connection-string-url";
+import test from "node:test";
+
+const configuredUri = process.env.MONGODB_URI;
+const configuredSecret = process.env.BETTER_AUTH_SECRET;
+const skipReason = !configuredUri
+  ? "Set MONGODB_URI in server/.env to run S4 governance integration tests."
+  : !configuredSecret || configuredSecret.length < 32
+    ? "Set BETTER_AUTH_SECRET in server/.env to run S4 governance integration tests."
+    : false;
+
+test("seller applications and explicitly defined admin governance flows", {
+  skip: skipReason,
+  timeout: 90_000,
+}, async () => {
+  const databaseName = `bd_s4_${randomBytes(8).toString("hex")}`;
+  const connectionString = new ConnectionString(configuredUri);
+  connectionString.pathname = `/${databaseName}`;
+  const isolatedUri = connectionString.toString();
+  const documentDirectory = await mkdtemp(join(tmpdir(), "bechedaw-seller-docs-"));
+  const mongo = new MongoClient(isolatedUri);
+  let server;
+  let closeMongo;
+  let database;
+  let origin;
+  let port;
+
+  try {
+    await mongo.connect();
+    database = mongo.db(databaseName);
+    const probe = createServer();
+    await new Promise((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", resolve);
+    });
+    const probeAddress = probe.address();
+    assert.ok(probeAddress && typeof probeAddress !== "string");
+    port = probeAddress.port;
+    await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
+    process.env.MONGODB_URI = isolatedUri;
+    process.env.BETTER_AUTH_URL = `http://127.0.0.1:${port}`;
+    process.env.CLIENT_ORIGIN = "http://localhost:3000";
+    process.env.SELLER_DOCUMENT_DIR = documentDirectory;
+    process.env.LISTING_IMAGE_DIR = documentDirectory;
+    process.env.NODE_ENV = "test";
+
+    const [{ app }, mongodbConfig] = await Promise.all([
+      import("../dist/app.js"),
+      import("../dist/config/mongodb.js"),
+    ]);
+    closeMongo = mongodbConfig.closeMongo;
+    await mongodbConfig.createMongoClient().connect();
+
+    server = app.listen(port, "127.0.0.1");
+    await new Promise((resolve, reject) => {
+      server.once("listening", resolve);
+      server.once("error", reject);
+    });
+    origin = `http://127.0.0.1:${port}`;
+
+    const applicant = await register("s4-applicant", "S4 Applicant", "buyer");
+    const admin = await register("s4-admin", "S4 Admin", "buyer");
+    const directSeller = await register("s4-direct-seller", "Direct Seller", "seller");
+    const listingSeller = await register("s5-listing-seller", "S5 Listing Seller", "seller");
+    const otherApprovedSeller = await register("s5-other-seller", "S5 Other Seller", "seller");
+    const rejectedApplicant = await register("s4-rejected-applicant", "Rejected Applicant", "buyer");
+    await database.collection("users").updateOne({ _id: admin.businessUser._id }, { $set: { role: "admin" } });
+    await database.collection("sellerApplications").insertOne({
+      _id: new ObjectId(), userId: rejectedApplicant.businessUser._id,
+      businessName: "Previously reviewed business", businessDescription: "Application status display fixture.",
+      nidOrDocument: "00000000-0000-0000-0000-000000000000.pdf", status: "rejected",
+      reviewedBy: admin.businessUser._id, reviewedAt: new Date(), createdAt: new Date(),
+    });
+
+    const applicationStatus = await call("/api/seller-applications/me", { token: applicant.token });
+    assert.equal(applicationStatus.status, 200);
+    assert.equal(applicationStatus.body.application, null);
+
+    const pdfBytes = Buffer.from("%PDF-1.4\nS4 private seller document\n%%EOF", "ascii");
+    const applicationResponse = await call("/api/seller-applications", {
+      method: "POST",
+      token: applicant.token,
+      body: {
+        businessName: "Applicant Workshop",
+        businessDescription: "Repairs and resells pre-loved tools.",
+        document: { contentType: "application/pdf", contentBase64: pdfBytes.toString("base64") },
+      },
+    });
+    assert.equal(applicationResponse.status, 201, JSON.stringify(applicationResponse.body));
+    const applicationId = applicationResponse.body.application.id;
+    assert.equal(applicationResponse.body.application.status, "pending");
+
+    const storedApplication = await database.collection("sellerApplications").findOne({ _id: new ObjectId(applicationId) });
+    assert.ok(storedApplication);
+    assert.deepEqual(
+      Object.keys(storedApplication).sort(),
+      ["_id", "userId", "businessName", "businessDescription", "nidOrDocument", "status", "createdAt"].sort(),
+    );
+    assert.equal(storedApplication.userId.toString(), applicant.businessUser._id.toString());
+    assert.equal(storedApplication.status, "pending");
+    assert.ok(!storedApplication.nidOrDocument.includes("/"), "only a private generated reference is stored");
+    assert.deepEqual(await readFile(join(documentDirectory, storedApplication.nidOrDocument)), pdfBytes);
+
+    const applicationPage = await call("/api/seller-applications/me", { token: applicant.token });
+    assert.equal(applicationPage.body.application.id, applicationId);
+    assert.equal(applicationPage.body.application.status, "pending");
+    const rejectedStatus = await call("/api/seller-applications/me", { token: rejectedApplicant.token });
+    assert.equal(rejectedStatus.body.application.status, "rejected");
+
+    const invalidDocument = await call("/api/seller-applications", {
+      method: "POST",
+      token: directSeller.token,
+      body: { businessName: "x", businessDescription: "y", document: { contentType: "text/plain", contentBase64: "eA==" } },
+    });
+    assert.equal(invalidDocument.status, 403, "direct sellers cannot submit existing-user applications");
+
+    const userOrderId = new ObjectId();
+    await database.collection("orders").insertOne({
+      _id: userOrderId,
+      buyerId: applicant.businessUser._id,
+      sellerId: directSeller.businessUser._id,
+      listingId: new ObjectId(),
+      amount: 50,
+      status: "confirmed",
+      paymentStatus: "paid",
+      createdAt: new Date(),
+    });
+    const adminUsers = await call(`/api/admin/users?q=${encodeURIComponent(applicant.email)}`, { token: admin.token });
+    assert.equal(adminUsers.status, 200);
+    assert.deepEqual(adminUsers.body.users.map((user) => user.id), [applicant.businessUser._id.toString()]);
+    const userDetails = await call(`/api/admin/users/${applicant.businessUser._id}`, { token: admin.token });
+    assert.equal(userDetails.status, 200);
+    assert.equal(userDetails.body.orders[0].id, userOrderId.toString());
+
+    const noAdminAccess = await call("/api/admin/users", { token: applicant.token });
+    assert.equal(noAdminAccess.status, 403);
+
+    const applicantBan = await call(`/api/admin/users/${applicant.businessUser._id}/ban`, {
+      method: "PATCH", token: admin.token, body: { isBanned: true },
+    });
+    assert.equal(applicantBan.status, 200);
+    assert.equal(applicantBan.body.user.isBanned, true);
+    assert.equal((await call("/api/users/me", { token: applicant.token })).status, 403);
+    const unban = await call(`/api/admin/users/${applicant.businessUser._id}/ban`, {
+      method: "PATCH", token: admin.token, body: { isBanned: false },
+    });
+    assert.equal(unban.status, 200);
+    assert.equal((await call("/api/users/me", { token: applicant.token })).status, 200);
+
+    const approvedSellerId = new ObjectId();
+    const rejectedSellerId = new ObjectId();
+    await database.collection("users").insertMany([
+      { _id: approvedSellerId, name: "Approved Seller Fixture", email: "approved-s4@example.test", profileImage: "", role: "seller", sellerStatus: "approved", isBanned: false, wishlist: [], createdAt: new Date(), updatedAt: new Date() },
+      { _id: rejectedSellerId, name: "Rejected Seller Fixture", email: "rejected-s4@example.test", profileImage: "", role: "seller", sellerStatus: "rejected", isBanned: false, wishlist: [], createdAt: new Date(), updatedAt: new Date() },
+    ]);
+    for (const [status, expectedIds] of [
+      ["pending", [directSeller.businessUser._id, listingSeller.businessUser._id, otherApprovedSeller.businessUser._id]],
+      ["approved", [approvedSellerId]],
+      ["rejected", [rejectedSellerId]],
+    ]) {
+      const response = await call(`/api/admin/sellers?status=${status}`, { token: admin.token });
+      assert.equal(response.status, 200);
+      assert.deepEqual(new Set(response.body.sellers.map((seller) => seller.id)), new Set(expectedIds.map((id) => id.toString())));
+    }
+    await database.collection("users").updateMany(
+      { _id: { $in: [listingSeller.businessUser._id, otherApprovedSeller.businessUser._id] } },
+      { $set: { role: "seller", sellerStatus: "approved" } },
+    );
+
+    const categoryCreate = await call("/api/admin/categories", {
+      method: "POST", token: admin.token,
+      body: { name: "S5 Category", description: "Category CRUD fixture", image: "https://example.test/category.png", isActive: true },
+    });
+    assert.equal(categoryCreate.status, 201, JSON.stringify(categoryCreate.body));
+    const categoryId = categoryCreate.body.category.id;
+    const allAdminCategories = await call("/api/admin/categories", { token: admin.token });
+    assert.equal(allAdminCategories.body.categories.some((category) => category.id === categoryId), true);
+    const categoryUpdate = await call(`/api/admin/categories/${categoryId}`, {
+      method: "PATCH", token: admin.token,
+      body: { name: "S5 Updated Category", description: "Updated", image: "https://example.test/updated.png", isActive: true },
+    });
+    assert.equal(categoryUpdate.status, 200);
+    assert.equal(categoryUpdate.body.category.name, "S5 Updated Category");
+    assert.equal((await call("/api/admin/categories", { token: applicant.token })).status, 403);
+
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+    const listingPayload = (title) => ({
+      title, description: "S5 integration listing fixture", categoryId, condition: "used",
+      price: 20, location: "Test location", images: [{ contentType: "image/png", contentBase64: png.toString("base64") }],
+    });
+    assert.equal((await call("/api/listings", { method: "POST", body: listingPayload("Unauthenticated listing") })).status, 401);
+    assert.equal((await call("/api/listings", { method: "POST", token: applicant.token, body: listingPayload("User listing") })).status, 403);
+    assert.equal((await call("/api/listings", { method: "POST", token: directSeller.token, body: listingPayload("Pending seller listing") })).status, 403);
+
+    const createdListing = await call("/api/listings", { method: "POST", token: listingSeller.token, body: listingPayload("S5 pending listing") });
+    assert.equal(createdListing.status, 201, JSON.stringify(createdListing.body));
+    const listingId = createdListing.body.listing.id;
+    assert.equal(createdListing.body.listing.status, "pending");
+    assert.equal(createdListing.body.listing.views, 0);
+    assert.equal((await call("/api/listings/seller", { token: listingSeller.token })).body.listings.length, 1);
+    assert.equal((await call("/api/listings/seller", { token: otherApprovedSeller.token })).body.listings.length, 0);
+    assert.equal((await call(`/api/listings/${listingId}/seller`, { token: otherApprovedSeller.token })).status, 404);
+    assert.equal((await call(`/api/listings/${listingId}/seller`, { token: applicant.token })).status, 403);
+    assert.equal((await call(`/api/listings/${listingId}`, {})).status, 404, "pending details are private");
+    assert.equal((await call("/api/listings")).body.listings.some((listing) => listing.id === listingId), false);
+    assert.equal((await call("/api/listings/featured")).body.listings.some((listing) => listing.id === listingId), false);
+
+    const expensiveListing = await call("/api/listings", {
+      method: "POST", token: listingSeller.token,
+      body: { ...listingPayload("S5 pending expensive"), price: 55 },
+    });
+    assert.equal(expensiveListing.status, 201);
+    const expensiveListingId = expensiveListing.body.listing.id;
+    const adminListingFilter = await call("/api/admin/listings?q=S5%20pending&status=pending&sort=price-asc", { token: admin.token });
+    assert.equal(adminListingFilter.status, 200);
+    assert.deepEqual(adminListingFilter.body.listings.map((listing) => listing.id), [listingId, expensiveListingId]);
+    assert.equal((await call("/api/admin/listings", { token: applicant.token })).status, 403);
+    const editListing = await call(`/api/listings/${listingId}`, {
+      method: "PATCH", token: listingSeller.token,
+      body: { title: "S5 edited listing", description: "Edited description", categoryId, condition: "like-new", price: 25, location: "Updated location", images: [], existingImages: createdListing.body.listing.images },
+    });
+    assert.equal(editListing.status, 200, JSON.stringify(editListing.body));
+    assert.equal(editListing.body.listing.status, "pending", "editing does not invent a moderation transition");
+
+    const pendingCategoryDelete = await call(`/api/admin/categories/${categoryId}`, { method: "DELETE", token: admin.token });
+    assert.equal(pendingCategoryDelete.status, 409, "referenced category cannot be deleted");
+    const approvedListing = await call(`/api/admin/listings/${listingId}/decision`, { method: "PATCH", token: admin.token, body: { status: "approved" } });
+    assert.equal(approvedListing.status, 200);
+    assert.equal((await call(`/api/listings/${listingId}`)).status, 200);
+    const publicImagePath = (await call(`/api/listings/${listingId}`)).body.listing.images[0];
+    const publicImage = await call(publicImagePath, { parseJson: false });
+    assert.equal(publicImage.status, 200);
+    assert.equal((await call(`/api/admin/listings/${listingId}/featured`, { method: "PATCH", token: admin.token, body: { isFeatured: true } })).body.listing.isFeatured, true);
+    assert.equal((await call("/api/listings/featured")).body.listings.some((listing) => listing.id === listingId), true);
+    assert.equal((await call(`/api/admin/listings/${listingId}/featured`, { method: "PATCH", token: admin.token, body: { isFeatured: false } })).body.listing.isFeatured, false);
+
+    const orderForEdit = new ObjectId();
+    await database.collection("orders").insertOne({ _id: orderForEdit, listingId: new ObjectId(listingId), buyerId: applicant.businessUser._id, sellerId: listingSeller.businessUser._id, amount: 25, status: "confirmed", paymentStatus: "paid", createdAt: new Date() });
+    const blockedConfirmedEdit = await call(`/api/listings/${listingId}`, {
+      method: "PATCH", token: listingSeller.token,
+      body: { title: "Must stay unchanged", description: "Edited description", categoryId, condition: "like-new", price: 25, location: "Updated location", images: [], existingImages: editListing.body.listing.images },
+    });
+    assert.equal(blockedConfirmedEdit.status, 409, "confirmed-order editing is blocked per R149/A08");
+    assert.equal((await database.collection("listings").findOne({ _id: new ObjectId(listingId) })).title, "S5 edited listing");
+
+    const rejectedListing = await call("/api/listings", { method: "POST", token: listingSeller.token, body: listingPayload("S5 rejected listing") });
+    assert.equal(rejectedListing.status, 201);
+    const rejectedListingId = rejectedListing.body.listing.id;
+    assert.equal((await call(`/api/admin/listings/${rejectedListingId}/decision`, { method: "PATCH", token: admin.token, body: { status: "rejected" } })).status, 200);
+    assert.equal((await call(`/api/listings/${rejectedListingId}`)).status, 404);
+    assert.equal((await call(`/api/admin/listings/${rejectedListingId}/decision`, { method: "PATCH", token: admin.token, body: { status: "approved" } })).status, 409);
+
+    const deleteListing = await call("/api/listings", { method: "POST", token: listingSeller.token, body: listingPayload("S5 delete listing") });
+    const deleteId = new ObjectId(deleteListing.body.listing.id);
+    const historicalOrderId = new ObjectId();
+    await database.collection("orders").insertOne({ _id: historicalOrderId, listingId: deleteId, buyerId: applicant.businessUser._id, sellerId: listingSeller.businessUser._id, amount: 20, status: "delivered", paymentStatus: "paid", createdAt: new Date() });
+    assert.equal((await call(`/api/listings/${deleteId}`, { method: "DELETE", token: listingSeller.token })).status, 204);
+    assert.ok(await database.collection("orders").findOne({ _id: historicalOrderId }), "listing deletion leaves historical order record unchanged");
+    assert.equal(await database.collection("listings").findOne({ _id: deleteId }), null);
+
+    assert.equal((await call(`/api/admin/listings/${listingId}`, { method: "DELETE", token: admin.token })).status, 204);
+    assert.ok(await database.collection("orders").findOne({ _id: orderForEdit }), "admin removal leaves order record unchanged");
+    assert.equal((await call(`/api/admin/listings/${expensiveListingId}`, { method: "DELETE", token: admin.token })).status, 204);
+    assert.equal((await call(`/api/admin/listings/${rejectedListingId}`, { method: "DELETE", token: admin.token })).status, 204);
+    assert.equal((await call(`/api/admin/categories/${categoryId}`, { method: "DELETE", token: admin.token })).status, 204);
+
+    const sellerHistoryListingId = new ObjectId();
+    const saleId = new ObjectId();
+    await database.collection("listings").insertOne({
+      _id: sellerHistoryListingId, sellerId: directSeller.businessUser._id, title: "Seller inventory fixture", price: 40,
+      status: "approved", views: 4, createdAt: new Date(),
+    });
+    await database.collection("orders").insertOne({
+      _id: saleId, sellerId: directSeller.businessUser._id, buyerId: applicant.businessUser._id,
+      listingId: sellerHistoryListingId, amount: 40, status: "confirmed", paymentStatus: "paid", createdAt: new Date(),
+    });
+    const sellerDetails = await call(`/api/admin/sellers/${directSeller.businessUser._id}`, { token: admin.token });
+    assert.equal(sellerDetails.status, 200);
+    assert.equal(sellerDetails.body.listings[0].id, sellerHistoryListingId.toString());
+    assert.equal(sellerDetails.body.sales[0].id, saleId.toString());
+
+    const applications = await call("/api/admin/seller-applications?status=pending", { token: admin.token });
+    assert.equal(applications.status, 200);
+    assert.equal(applications.body.applications.length, 1);
+    assert.equal(applications.body.applications[0].id, applicationId);
+    assert.equal(applications.body.applications[0].documentAvailable, true);
+
+    const applicantDocument = await call(`/api/seller-applications/${applicationId}/document`, { token: applicant.token, parseJson: false });
+    assert.equal(applicantDocument.status, 200);
+    assert.deepEqual(Buffer.from(await applicantDocument.response.arrayBuffer()), pdfBytes);
+    const unauthorizedDocument = await call(`/api/seller-applications/${applicationId}/document`, { token: directSeller.token, parseJson: false });
+    assert.equal(unauthorizedDocument.status, 403);
+    const adminDocument = await call(`/api/seller-applications/${applicationId}/document`, { token: admin.token, parseJson: false });
+    assert.equal(adminDocument.status, 200);
+
+    const approved = await call(`/api/admin/seller-applications/${applicationId}/approve`, { method: "PATCH", token: admin.token });
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.equal(approved.body.application.status, "approved");
+    const approvedBusinessUser = await database.collection("users").findOne({ _id: applicant.businessUser._id });
+    assert.equal(approvedBusinessUser.role, "seller");
+    assert.equal(approvedBusinessUser.sellerStatus, "approved");
+    const approvedRecord = await database.collection("sellerApplications").findOne({ _id: new ObjectId(applicationId) });
+    assert.equal(approvedRecord.status, "approved");
+    assert.equal(approvedRecord.reviewedBy.toString(), admin.businessUser._id.toString());
+    assert.ok(approvedRecord.reviewedAt instanceof Date);
+    const approvedStatus = await call("/api/seller-applications/me", { token: applicant.token });
+    assert.equal(approvedStatus.body.application.status, "approved");
+    const reapprove = await call(`/api/admin/seller-applications/${applicationId}/approve`, { method: "PATCH", token: admin.token });
+    assert.equal(reapprove.status, 409);
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    if (closeMongo) await closeMongo();
+    await mongo.db(databaseName).dropDatabase().catch(() => undefined);
+    await mongo.close();
+    await rm(documentDirectory, { recursive: true, force: true });
+  }
+
+  async function register(prefix, name, accountType) {
+    const email = `${prefix}-${randomBytes(5).toString("hex")}@example.test`;
+    const password = "GovernanceTest123";
+    const jar = new CookieJar();
+    const result = await call("/api/auth/sign-up/email", {
+      method: "POST", jar,
+      body: { name, email, password, image: "https://example.test/avatar.png", accountType },
+    });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    const tokenResult = await call("/api/auth/token", { jar });
+    assert.equal(tokenResult.status, 200);
+    const businessUser = await database.collection("users").findOne({ email });
+    assert.ok(businessUser);
+    return { email, businessUser, token: tokenResult.body.token };
+  }
+
+  async function call(path, { method = "GET", token, jar, body, parseJson = true } = {}) {
+    const response = await fetch(`${origin}/${path.replace(/^\//, "")}`, {
+      method,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(jar?.header() ? { cookie: jar.header() } : {}),
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    jar?.absorb(response.headers.getSetCookie?.() ?? []);
+    return {
+      status: response.status,
+      body: parseJson ? await response.json().catch(() => null) : null,
+      response,
+    };
+  }
+});
+
+class CookieJar {
+  #cookies = new Map();
+
+  header() { return [...this.#cookies].map(([name, value]) => `${name}=${value}`).join("; "); }
+
+  absorb(setCookies) {
+    for (const cookie of setCookies) {
+      const [pair, ...attributes] = cookie.split(";");
+      const separator = pair.indexOf("=");
+      if (separator < 0) continue;
+      const name = pair.slice(0, separator).trim();
+      const value = pair.slice(separator + 1).trim();
+      if (attributes.some((attribute) => /^\s*max-age=0\s*$/i.test(attribute))) this.#cookies.delete(name);
+      else this.#cookies.set(name, value);
+    }
+  }
+}
