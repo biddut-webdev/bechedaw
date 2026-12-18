@@ -1,0 +1,302 @@
+import { Router, type RequestHandler } from "express";
+import { ObjectId, type Document, type Sort } from "mongodb";
+import { getMongoDatabase } from "../../config/mongodb.ts";
+import { authenticate } from "../../middleware/authenticate.ts";
+import { authorizeRole, requireApprovedSeller } from "../../middleware/authorizeRole.ts";
+import { listingImageType, readListingImage, removeListingImages, storeListingImages, type UploadedImage } from "./imageStorage.ts";
+
+export const listingRoutes = Router();
+
+const listingConditions = new Set(["new", "like-new", "used", "refurbished"]);
+const listingSorts: Record<string, Sort> = {
+  newest: { createdAt: -1 },
+  "price-asc": { price: 1, createdAt: -1 },
+  "price-desc": { price: -1, createdAt: -1 },
+  views: { views: -1, createdAt: -1 },
+  popularity: { views: -1, createdAt: -1 },
+};
+
+function escapeRegex(value: string): string { return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+function positiveLimit(value: unknown, fallback: number): number {
+  if (typeof value !== "string") return fallback;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? Math.min(parsed, 48) : fallback;
+}
+function validId(value: unknown): ObjectId | undefined {
+  return typeof value === "string" && ObjectId.isValid(value) ? new ObjectId(value) : undefined;
+}
+function optionalQuery(value: unknown): { value?: string; invalid?: boolean } {
+  if (value === undefined || value === "") return {};
+  if (typeof value !== "string") return { invalid: true };
+  return { value: value.trim() };
+}
+function parseIntegerQuery(value: string): number | undefined {
+  return /^\d+$/.test(value) ? Number(value) : undefined;
+}
+
+function validateListingBody(body: Record<string, unknown>, requireUploadedImages = true): string | undefined {
+  for (const field of ["title", "description", "location"] as const) {
+    if (typeof body[field] !== "string" || !body[field].trim()) return `${field} is required.`;
+  }
+  if (!validId(body.categoryId)) return "A valid category is required.";
+  if (!new Set(["new", "like-new", "used", "refurbished"]).has(String(body.condition))) return "Condition is invalid.";
+  if (typeof body.price !== "number" || !Number.isFinite(body.price) || body.price < 0) return "Price must be a non-negative number.";
+  if (!Array.isArray(body.images)) return "Images must be an array.";
+  if (requireUploadedImages && body.images.length === 0) return "At least one listing image is required.";
+  if (requireUploadedImages && body.images.some((image) => !image || typeof image !== "object" || !("contentType" in image) || !("contentBase64" in image))) {
+    return "Each new image must include contentType and contentBase64.";
+  }
+  return undefined;
+}
+
+async function mapPublicListings(rawListings: Document[]) {
+  const db = getMongoDatabase();
+  const categoryIds = rawListings.map((listing) => listing.categoryId).filter((id) => id instanceof ObjectId);
+  const categories = categoryIds.length ? await db.collection("categories").find({ _id: { $in: categoryIds }, isActive: true }).toArray() : [];
+  const categoryById = new Map(categories.map((category) => [category._id.toString(), category]));
+  return rawListings.filter((listing) => categoryById.has(listing.categoryId?.toString())).map((listing) => {
+    const category = categoryById.get(listing.categoryId.toString())!;
+    return {
+      id: listing._id.toString(), title: listing.title, description: listing.description, price: listing.price,
+      sellerId: listing.sellerId?.toString(),
+      category: { id: category._id.toString(), name: category.name }, condition: listing.condition,
+      location: listing.location,
+      images: Array.isArray(listing.images) ? listing.images.map((image: string) => `/api/listings/images/${encodeURIComponent(image)}`) : [],
+      createdAt: listing.createdAt,
+    };
+  });
+}
+
+async function publicListingRows(filter: Document, limit: number) {
+  const db = getMongoDatabase();
+  const rawListings = await db.collection("listings").find(filter).sort({ createdAt: -1 }).limit(limit).toArray();
+  return mapPublicListings(rawListings);
+}
+
+function sellerListing(listing: Document) {
+  return {
+    id: listing._id.toString(), title: listing.title, description: listing.description, price: listing.price,
+    categoryId: listing.categoryId?.toString(), condition: listing.condition, location: listing.location,
+    images: Array.isArray(listing.images) ? listing.images.map((image: string) => `/api/listings/images/${encodeURIComponent(image)}`) : [],
+    status: listing.status, isFeatured: listing.isFeatured, views: listing.views, createdAt: listing.createdAt,
+  };
+}
+
+const sellerOnly: RequestHandler[] = [authenticate, authorizeRole("seller"), requireApprovedSeller];
+
+listingRoutes.get("/featured", async (request, response, next) => {
+  try { response.json({ listings: await publicListingRows({ status: "approved", isFeatured: true }, positiveLimit(request.query.limit, 6)) }); }
+  catch (error) { next(error); }
+});
+
+listingRoutes.get("/images/:reference", async (request, response, next) => {
+  try {
+    const reference = request.params.reference;
+    if (typeof reference !== "string") { response.status(404).end(); return; }
+    const exists = await getMongoDatabase().collection("listings").findOne({ status: "approved", images: reference }, { projection: { _id: 1 } });
+    if (!exists) { response.status(404).end(); return; }
+    const bytes = await readListingImage(reference);
+    response.set({ "Content-Type": listingImageType(reference), "Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff" }).send(bytes);
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") { response.status(404).end(); return; }
+    next(error);
+  }
+});
+
+listingRoutes.get("/", async (request, response, next) => {
+  try {
+    const db = getMongoDatabase();
+    const filter: Document = { status: "approved" };
+
+    const q = optionalQuery(request.query.q);
+    if (q.invalid) { response.status(400).json({ error: "Search query must be a single text value." }); return; }
+    if (q.value) {
+      const expression = new RegExp(escapeRegex(q.value.slice(0, 100)), "i");
+      filter.$or = [{ title: expression }, { description: expression }];
+    }
+
+    const categoryQuery = optionalQuery(request.query.categoryId);
+    if (categoryQuery.invalid) { response.status(400).json({ error: "Choose a valid category filter." }); return; }
+    if (categoryQuery.value) {
+      const categoryId = validId(categoryQuery.value);
+      if (!categoryId) { response.status(400).json({ error: "Choose a valid category filter." }); return; }
+      const activeCategory = await db.collection("categories").findOne({ _id: categoryId, isActive: true }, { projection: { _id: 1 } });
+      filter.categoryId = activeCategory ? categoryId : { $in: [] };
+    } else {
+      const activeCategories = await db.collection("categories").find({ isActive: true }, { projection: { _id: 1 } }).toArray();
+      filter.categoryId = { $in: activeCategories.map((category) => category._id) };
+    }
+
+    const conditionQuery = optionalQuery(request.query.condition);
+    if (conditionQuery.invalid) { response.status(400).json({ error: "Choose a valid condition filter." }); return; }
+    if (conditionQuery.value) {
+      if (!listingConditions.has(conditionQuery.value)) {
+        response.status(400).json({ error: "Condition filter must be new, like-new, used, or refurbished." }); return;
+      }
+      filter.condition = conditionQuery.value;
+    }
+
+    const locationQuery = optionalQuery(request.query.location);
+    if (locationQuery.invalid) { response.status(400).json({ error: "Location filter must be a single text value." }); return; }
+    if (locationQuery.value) {
+      filter.location = new RegExp(escapeRegex(locationQuery.value.slice(0, 100)), "i");
+    }
+
+    const priceFilter: { $gte?: number; $lte?: number } = {};
+    for (const [key, label] of [["minPrice", "Minimum price"], ["maxPrice", "Maximum price"]] as const) {
+      const priceQuery = optionalQuery(request.query[key]);
+      if (priceQuery.invalid) { response.status(400).json({ error: `${label} must be a non-negative number.` }); return; }
+      if (!priceQuery.value) continue;
+      const parsed = Number(priceQuery.value);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        response.status(400).json({ error: `${label} must be a non-negative number.` }); return;
+      }
+      if (key === "minPrice") priceFilter.$gte = parsed; else priceFilter.$lte = parsed;
+    }
+    if (priceFilter.$gte !== undefined && priceFilter.$lte !== undefined && priceFilter.$gte > priceFilter.$lte) {
+      response.status(400).json({ error: "Minimum price cannot be greater than maximum price." }); return;
+    }
+    if (Object.keys(priceFilter).length) filter.price = priceFilter;
+
+    const sortQuery = optionalQuery(request.query.sort);
+    if (sortQuery.invalid) { response.status(400).json({ error: "Sort must be newest, price-asc, price-desc, or views." }); return; }
+    const sortKey = sortQuery.value || "newest";
+    const sort = listingSorts[sortKey];
+    if (!sort) { response.status(400).json({ error: "Sort must be newest, price-asc, price-desc, or views." }); return; }
+
+    const pageQuery = optionalQuery(request.query.page);
+    if (pageQuery.invalid) { response.status(400).json({ error: "Page must be a positive integer." }); return; }
+    const page = pageQuery.value ? parseIntegerQuery(pageQuery.value) : 1;
+    if (!page || page < 1) { response.status(400).json({ error: "Page must be a positive integer." }); return; }
+
+    const limitQuery = optionalQuery(request.query.limit);
+    if (limitQuery.invalid) { response.status(400).json({ error: "Limit must be an integer between 1 and 48." }); return; }
+    const limit = limitQuery.value ? parseIntegerQuery(limitQuery.value) : 24;
+    if (!limit || limit < 1 || limit > 48) {
+      response.status(400).json({ error: "Limit must be an integer between 1 and 48." }); return;
+    }
+
+    const collection = db.collection("listings");
+    const [total, rawListings] = await Promise.all([
+      collection.countDocuments(filter),
+      collection.find(filter).sort(sort).skip((page - 1) * limit).limit(limit).toArray(),
+    ]);
+    const totalPages = Math.ceil(total / limit);
+    response.json({
+      listings: await mapPublicListings(rawListings),
+      pagination: {
+        page, limit, total, totalPages,
+        hasNextPage: page < totalPages,
+        hasPreviousPage: page > 1 && totalPages > 0,
+      },
+    });
+  } catch (error) { next(error); }
+});
+
+listingRoutes.get("/seller", ...sellerOnly, async (request, response, next) => {
+  try {
+    const listings = await getMongoDatabase().collection("listings").find({ sellerId: request.authUser!._id }).sort({ createdAt: -1 }).toArray();
+    response.json({ listings: listings.map(sellerListing) });
+  } catch (error) { next(error); }
+});
+
+listingRoutes.post("/", ...sellerOnly, async (request, response, next) => {
+  let storedImages: string[] = [];
+  try {
+    const body = request.body as Record<string, unknown>;
+    const validationError = validateListingBody(body);
+    if (validationError) { response.status(400).json({ error: validationError }); return; }
+    const categoryId = validId(body.categoryId)!;
+    const category = await getMongoDatabase().collection("categories").findOne({ _id: categoryId, isActive: true });
+    if (!category) { response.status(400).json({ error: "Choose an active category." }); return; }
+    storedImages = await storeListingImages(body.images as UploadedImage[]);
+    const now = new Date();
+    const listing = {
+      _id: new ObjectId(), title: (body.title as string).trim(), description: (body.description as string).trim(),
+      images: storedImages, price: body.price, categoryId, condition: body.condition, location: (body.location as string).trim(),
+      sellerId: request.authUser!._id, status: "pending", isFeatured: false, views: 0, createdAt: now, updatedAt: now,
+    };
+    await getMongoDatabase().collection("listings").insertOne(listing);
+    response.status(201).json({ listing: sellerListing(listing) });
+  } catch (error) {
+    if (storedImages.length) await removeListingImages(storedImages).catch(() => undefined);
+    if (error instanceof Error && /image|uploaded/i.test(error.message)) { response.status(400).json({ error: error.message }); return; }
+    next(error);
+  }
+});
+
+listingRoutes.get("/:listingId/seller", ...sellerOnly, async (request, response, next) => {
+  try {
+    const listingId = validId(request.params.listingId);
+    if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
+    const listing = await getMongoDatabase().collection("listings").findOne({ _id: listingId, sellerId: request.authUser!._id });
+    if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
+    response.json({ listing: sellerListing(listing) });
+  } catch (error) { next(error); }
+});
+
+listingRoutes.patch("/:listingId", ...sellerOnly, async (request, response, next) => {
+  let newImages: string[] = [];
+  try {
+    const listingId = validId(request.params.listingId);
+    if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
+    const collection = getMongoDatabase().collection("listings");
+    const listing = await collection.findOne({ _id: listingId, sellerId: request.authUser!._id });
+    if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
+    const hasConfirmedOrder = await getMongoDatabase().collection("orders").findOne({ listingId, status: "confirmed" }, { projection: { _id: 1 } });
+    if (hasConfirmedOrder) { response.status(409).json({ error: "Editing a listing with a confirmed order is blocked pending clarification of R149/A08." }); return; }
+
+    const body = request.body as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...listing, ...body, images: [] };
+    const validationError = validateListingBody(merged, false);
+    if (validationError) { response.status(400).json({ error: validationError }); return; }
+    if (!Array.isArray(body.images) || body.images.some((image) => !image || typeof image !== "object" || !("contentType" in image) || !("contentBase64" in image))) {
+      response.status(400).json({ error: "New images must include contentType and contentBase64." }); return;
+    }
+    const categoryId = validId(merged.categoryId)!;
+    const category = await getMongoDatabase().collection("categories").findOne({ _id: categoryId, isActive: true });
+    if (!category) { response.status(400).json({ error: "Choose an active category." }); return; }
+    const additions = Array.isArray(body.images) ? body.images as UploadedImage[] : [];
+    newImages = additions.length ? await storeListingImages(additions) : [];
+    const retained = Array.isArray(body.existingImages)
+      ? body.existingImages.flatMap((image): string[] => {
+        if (typeof image !== "string") return [];
+        const match = image.match(/^\/api\/listings\/images\/([0-9a-f-]{36}\.(?:jpg|png|webp))$/);
+        return match && listing.images.includes(decodeURIComponent(match[1])) ? [decodeURIComponent(match[1])] : [];
+      })
+      : listing.images;
+    const images = [...retained, ...newImages];
+    const update = {
+      title: (merged.title as string).trim(), description: (merged.description as string).trim(), price: merged.price,
+      categoryId, condition: merged.condition, location: (merged.location as string).trim(), images, updatedAt: new Date(),
+    };
+    await collection.updateOne({ _id: listingId, sellerId: request.authUser!._id }, { $set: update });
+    const removed = listing.images.filter((image: string) => !images.includes(image));
+    if (removed.length) await removeListingImages(removed);
+    response.json({ listing: sellerListing({ ...listing, ...update }) });
+  } catch (error) {
+    if (newImages.length) await removeListingImages(newImages).catch(() => undefined);
+    if (error instanceof Error && /image|uploaded/i.test(error.message)) { response.status(400).json({ error: error.message }); return; }
+    next(error);
+  }
+});
+
+listingRoutes.delete("/:listingId", ...sellerOnly, async (request, response, next) => {
+  try {
+    const listingId = validId(request.params.listingId);
+    if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
+    const result = await getMongoDatabase().collection("listings").deleteOne({ _id: listingId, sellerId: request.authUser!._id });
+    if (!result.deletedCount) { response.status(404).json({ error: "Listing not found." }); return; }
+    response.status(204).end();
+  } catch (error) { next(error); }
+});
+
+listingRoutes.get("/:listingId", async (request, response, next) => {
+  try {
+    const listingId = validId(request.params.listingId);
+    if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
+    const [listing] = await publicListingRows({ _id: listingId, status: "approved" }, 1);
+    if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
+    response.json({ listing });
+  } catch (error) { next(error); }
+});
