@@ -1,0 +1,8 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+
+export const metadata: Metadata = { title: "About Us | Bechedaw.com" };
+
+export default function AboutPage() {
+  return <main className="bg-[#fffdf9]"><section className="bg-[#eaf1e8] px-5 py-20 sm:px-8 sm:py-28"><div className="mx-auto max-w-4xl"><p className="text-xs font-extrabold uppercase tracking-[0.2em] text-emerald-800">A marketplace with a little more meaning</p><h1 className="mt-4 max-w-3xl text-4xl font-black tracking-tight text-stone-900 sm:text-6xl">Good things deserve another story.</h1><p className="mt-6 max-w-2xl text-lg leading-8 text-stone-700">Bechedaw.com brings people together to discover and share pre-loved goods — helping useful things find the people who’ll love them next.</p></div></section><section className="mx-auto grid max-w-7xl gap-10 px-5 py-16 sm:px-8 md:grid-cols-2 md:py-24"><div><h2 className="text-2xl font-extrabold text-stone-900">A more thoughtful way to find what you need</h2><p className="mt-4 leading-7 text-stone-600">Every item already has a story. We make it easier to pass that story along, discover something useful, and connect with a community that values making good use of what we have.</p></div><div className="rounded-3xl bg-[#f5f3ed] p-7"><h2 className="text-xl font-bold text-stone-900">Made for community</h2><p className="mt-3 leading-7 text-stone-600">Browse public listings, explore categories, and find sellers sharing items in your area. If you have something ready for a new home, you can start by joining as a seller.</p><Link href="/browse" className="mt-5 inline-flex font-bold text-emerald-800 hover:underline">Explore listings →</Link></div></section></main>;
+}
