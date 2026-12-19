@@ -17,6 +17,12 @@ const publicLinks = [
   { label: "Contact", href: "/contact" },
 ];
 
+const accountLinks = {
+  myListings: "/dashboard/seller/listings",
+  myOrders: "/dashboard/user/orders",
+  profileSettings: "/dashboard/user/profile",
+};
+
 function dashboardPath(role: BusinessIdentity["role"]): string {
   return `/dashboard/${role}`;
 }
@@ -128,9 +134,9 @@ export function SiteHeader() {
             {isPending || (session && !currentIdentity) ? <span className="m-2 h-9 animate-pulse rounded-lg bg-stone-200" /> : currentIdentity ? (
               <>
                 <Link href={dashboard} onClick={() => setMobileOpen(false)} className="rounded-lg px-3 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-100">Dashboard</Link>
-                {currentIdentity.role === "seller" && <Link href={dashboard} onClick={() => setMobileOpen(false)} className="rounded-lg px-3 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-100">My Listings</Link>}
-                <Link href={dashboard} onClick={() => setMobileOpen(false)} className="rounded-lg px-3 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-100">My Orders</Link>
-                <Link href={dashboard} onClick={() => setMobileOpen(false)} className="rounded-lg px-3 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-100">Profile Settings</Link>
+                {currentIdentity.role === "seller" && <Link href={accountLinks.myListings} onClick={() => setMobileOpen(false)} className="rounded-lg px-3 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-100">My Listings</Link>}
+                <Link href={accountLinks.myOrders} onClick={() => setMobileOpen(false)} className="rounded-lg px-3 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-100">My Orders</Link>
+                <Link href={accountLinks.profileSettings} onClick={() => setMobileOpen(false)} className="rounded-lg px-3 py-2.5 text-sm font-semibold text-stone-700 hover:bg-stone-100">Profile Settings</Link>
                 {identityError && <p role="alert" className="px-3 py-2 text-sm text-red-700">{identityError}</p>}
                 <button type="button" disabled={signingOut} onClick={logout} className="rounded-lg px-3 py-2.5 text-left text-sm font-semibold text-red-700 hover:bg-red-50">{signingOut ? "Signing out…" : "Log out"}</button>
               </>
@@ -181,9 +187,9 @@ function ProfileMenu({ identity, dashboard, logout, signingOut, error, close }: 
     <div role="menu" className="absolute right-0 top-12 z-50 w-56 rounded-2xl border border-stone-200 bg-white p-2 shadow-xl">
       <p className="truncate px-3 py-2 text-xs text-stone-500">{identity.email}</p>
       <MenuLink href={dashboard} onClick={close}>Dashboard</MenuLink>
-      {identity.role === "seller" && <MenuLink href={dashboard} onClick={close}>My Listings</MenuLink>}
-      <MenuLink href={dashboard} onClick={close}>My Orders</MenuLink>
-      <MenuLink href={dashboard} onClick={close}>Profile Settings</MenuLink>
+      {identity.role === "seller" && <MenuLink href={accountLinks.myListings} onClick={close}>My Listings</MenuLink>}
+      <MenuLink href={accountLinks.myOrders} onClick={close}>My Orders</MenuLink>
+      <MenuLink href={accountLinks.profileSettings} onClick={close}>Profile Settings</MenuLink>
       {error && <p role="alert" className="px-3 py-2 text-xs text-red-700">{error}</p>}
       <button role="menuitem" type="button" disabled={signingOut} onClick={logout} className="w-full rounded-lg px-3 py-2 text-left text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{signingOut ? "Signing out…" : "Log out"}</button>
     </div>
