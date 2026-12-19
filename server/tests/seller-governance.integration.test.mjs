@@ -71,6 +71,7 @@ test("seller applications and explicitly defined admin governance flows", {
     const directSeller = await register("s4-direct-seller", "Direct Seller", "seller");
     const listingSeller = await register("s5-listing-seller", "S5 Listing Seller", "seller");
     const otherApprovedSeller = await register("s5-other-seller", "S5 Other Seller", "seller");
+    const rejectApplicant = await register("s4-reject-applicant", "S4 Reject Applicant", "buyer");
     const rejectedApplicant = await register("s4-rejected-applicant", "Rejected Applicant", "buyer");
     await database.collection("users").updateOne({ _id: admin.businessUser._id }, { $set: { role: "admin" } });
     await database.collection("sellerApplications").insertOne({
@@ -114,6 +115,57 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal(applicationPage.body.application.status, "pending");
     const rejectedStatus = await call("/api/seller-applications/me", { token: rejectedApplicant.token });
     assert.equal(rejectedStatus.body.application.status, "rejected");
+
+    const rejectApplicationResponse = await call("/api/seller-applications", {
+      method: "POST",
+      token: rejectApplicant.token,
+      body: {
+        businessName: "Rejected Upgrade Shop",
+        businessDescription: "Upgrade application awaiting admin rejection.",
+        document: { contentType: "application/pdf", contentBase64: pdfBytes.toString("base64") },
+      },
+    });
+    assert.equal(rejectApplicationResponse.status, 201, JSON.stringify(rejectApplicationResponse.body));
+    const rejectApplicationId = rejectApplicationResponse.body.application.id;
+    const rejectUserBefore = await database.collection("users").findOne({ _id: rejectApplicant.businessUser._id });
+    assert.equal((await call(`/api/admin/seller-applications/${rejectApplicationId}/reject`, { method: "PATCH" })).status, 401);
+    assert.equal((await call(`/api/admin/seller-applications/${rejectApplicationId}/reject`, { method: "PATCH", token: applicant.token })).status, 403);
+    assert.equal((await call(`/api/admin/seller-applications/${new ObjectId()}/reject`, { method: "PATCH", token: admin.token })).status, 404);
+    assert.equal((await call("/api/admin/seller-applications/not-an-id/reject", { method: "PATCH", token: admin.token })).status, 404);
+    const rejectedApplication = await call(`/api/admin/seller-applications/${rejectApplicationId}/reject`, { method: "PATCH", token: admin.token });
+    assert.equal(rejectedApplication.status, 200, JSON.stringify(rejectedApplication.body));
+    assert.equal(rejectedApplication.body.application.status, "rejected");
+    assert.equal(rejectedApplication.body.application.userId, rejectApplicant.businessUser._id.toString());
+    assert.equal(rejectedApplication.body.application.businessName, "Rejected Upgrade Shop");
+    assert.equal(rejectedApplication.body.application.reviewedBy, admin.businessUser._id.toString());
+    assert.ok(Number.isFinite(Date.parse(rejectedApplication.body.application.reviewedAt)));
+    const rejectedRecord = await database.collection("sellerApplications").findOne({ _id: new ObjectId(rejectApplicationId) });
+    assert.equal(rejectedRecord.status, "rejected");
+    assert.equal(rejectedRecord.reviewedBy.toString(), admin.businessUser._id.toString());
+    assert.ok(rejectedRecord.reviewedAt instanceof Date);
+    const rejectUserAfter = await database.collection("users").findOne({ _id: rejectApplicant.businessUser._id });
+    assert.deepEqual(rejectUserAfter, rejectUserBefore, "rejection leaves the applicant user document unchanged");
+    assert.equal(rejectUserAfter.role, "user");
+    assert.equal(rejectUserAfter.sellerStatus, undefined);
+    const rejectionNotifications = await call("/api/notifications", { token: rejectApplicant.token });
+    assert.equal(rejectionNotifications.status, 200);
+    const rejectionNotice = rejectionNotifications.body.notifications.find((item) => item.type === "application-rejected" && item.id.includes(rejectApplicationId));
+    assert.ok(rejectionNotice, "rejected applicant receives an application-rejected notification");
+    assert.match(rejectionNotice.message, /Rejected Upgrade Shop/);
+    assert.equal(rejectionNotice.link, "/dashboard/user/become-seller");
+    const rejectedMe = await call("/api/seller-applications/me", { token: rejectApplicant.token });
+    assert.equal(rejectedMe.body.application.status, "rejected");
+    assert.equal((await call(`/api/admin/seller-applications/${rejectApplicationId}/reject`, { method: "PATCH", token: admin.token })).status, 409);
+    const resubmitAfterRejection = await call("/api/seller-applications", {
+      method: "POST",
+      token: rejectApplicant.token,
+      body: {
+        businessName: "Resubmitted Shop",
+        businessDescription: "Resubmission remains blocked pending clarification.",
+        document: { contentType: "application/pdf", contentBase64: pdfBytes.toString("base64") },
+      },
+    });
+    assert.equal(resubmitAfterRejection.status, 409, "existing resubmission guard is preserved");
 
     const invalidDocument = await call("/api/seller-applications", {
       method: "POST",
@@ -199,6 +251,28 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal((await call("/api/listings", { method: "POST", body: listingPayload("Unauthenticated listing") })).status, 401);
     assert.equal((await call("/api/listings", { method: "POST", token: applicant.token, body: listingPayload("User listing") })).status, 403);
     assert.equal((await call("/api/listings", { method: "POST", token: directSeller.token, body: listingPayload("Pending seller listing") })).status, 403);
+
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH" })).status, 401);
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: applicant.token })).status, 403);
+    assert.equal((await call("/api/admin/sellers/not-an-id/approve", { method: "PATCH", token: admin.token })).status, 404);
+    assert.equal((await call(`/api/admin/sellers/${new ObjectId()}/approve`, { method: "PATCH", token: admin.token })).status, 404);
+    const approvedDirectSeller = await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token });
+    assert.equal(approvedDirectSeller.status, 200, JSON.stringify(approvedDirectSeller.body));
+    assert.equal(approvedDirectSeller.body.seller.role, "seller");
+    assert.equal(approvedDirectSeller.body.seller.sellerStatus, "approved");
+    const approvedDirectSellerRecord = await database.collection("users").findOne({ _id: directSeller.businessUser._id });
+    assert.equal(approvedDirectSellerRecord.role, "seller");
+    assert.equal(approvedDirectSellerRecord.sellerStatus, "approved");
+    assert.equal(await database.collection("sellerApplications").countDocuments({ userId: directSeller.businessUser._id }), 0);
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 409);
+    const directSellerListing = await call("/api/listings", {
+      method: "POST",
+      token: directSeller.token,
+      body: listingPayload("Approved direct seller listing"),
+    });
+    assert.equal(directSellerListing.status, 201, JSON.stringify(directSellerListing.body));
+    assert.equal(directSellerListing.body.listing.status, "pending");
+    assert.equal((await call(`/api/listings/${directSellerListing.body.listing.id}`, { method: "DELETE", token: directSeller.token })).status, 204);
 
     const createdListing = await call("/api/listings", { method: "POST", token: listingSeller.token, body: listingPayload("S5 pending listing") });
     assert.equal(createdListing.status, 201, JSON.stringify(createdListing.body));
@@ -313,8 +387,14 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.ok(approvedRecord.reviewedAt instanceof Date);
     const approvedStatus = await call("/api/seller-applications/me", { token: applicant.token });
     assert.equal(approvedStatus.body.application.status, "approved");
+    const approvedNotifications = await call("/api/notifications", { token: applicant.token });
+    assert.equal(approvedNotifications.status, 200);
+    const approvalNotice = approvedNotifications.body.notifications.find((item) => item.type === "application-approved" && item.id.includes(applicationId));
+    assert.ok(approvalNotice, "approved applicant receives an application-approved notification");
+    assert.equal(approvalNotice.link, "/dashboard/seller");
     const reapprove = await call(`/api/admin/seller-applications/${applicationId}/approve`, { method: "PATCH", token: admin.token });
     assert.equal(reapprove.status, 409);
+    assert.equal((await call(`/api/admin/seller-applications/${applicationId}/reject`, { method: "PATCH", token: admin.token })).status, 409);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     if (closeMongo) await closeMongo();

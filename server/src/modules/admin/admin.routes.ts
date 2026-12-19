@@ -273,6 +273,34 @@ adminRoutes.get("/sellers/:sellerId", async (request, response, next) => {
   }
 });
 
+adminRoutes.patch("/sellers/:sellerId/approve", async (request, response, next) => {
+  try {
+    const sellerId = validId(request.params.sellerId);
+    if (!sellerId) {
+      response.status(404).json({ error: "Seller not found." });
+      return;
+    }
+    const collection = getMongoDatabase().collection<AuthenticatedBusinessUser>("users");
+    const seller = await collection.findOneAndUpdate(
+      { _id: sellerId, role: "seller", sellerStatus: "pending" },
+      { $set: { sellerStatus: "approved", updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    if (!seller) {
+      const existing = await collection.findOne({ _id: sellerId, role: "seller" }, { projection: { _id: 1 } });
+      if (!existing) {
+        response.status(404).json({ error: "Seller not found." });
+        return;
+      }
+      response.status(409).json({ error: "Only pending seller accounts can be approved." });
+      return;
+    }
+    response.json({ seller: adminUser(seller) });
+  } catch (error) {
+    next(error);
+  }
+});
+
 adminRoutes.get("/seller-applications", async (request, response, next) => {
   try {
     const filter: Record<string, unknown> = {};
@@ -486,6 +514,43 @@ adminRoutes.delete("/reviews/:reviewId", async (request, response, next) => {
     if (result.deletedCount !== 1) { response.status(404).json({ error: "Review not found." }); return; }
     response.json({ removed: true });
   } catch (error) { next(error); }
+});
+
+adminRoutes.patch("/seller-applications/:applicationId/reject", async (request, response, next) => {
+  try {
+    const applicationId = validId(request.params.applicationId);
+    if (!applicationId) {
+      response.status(404).json({ error: "Seller application not found." });
+      return;
+    }
+    const collection = getMongoDatabase().collection("sellerApplications");
+    const application = await collection.findOneAndUpdate(
+      { _id: applicationId, status: "pending" },
+      { $set: { status: "rejected", reviewedBy: request.authUser!._id, reviewedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    if (!application) {
+      const existing = await collection.findOne({ _id: applicationId }, { projection: { _id: 1 } });
+      if (!existing) {
+        response.status(404).json({ error: "Seller application not found." });
+        return;
+      }
+      response.status(409).json({ error: "Only pending applications can be rejected." });
+      return;
+    }
+    response.json({
+      application: {
+        id: application._id.toString(),
+        userId: application.userId.toString(),
+        businessName: application.businessName,
+        status: application.status,
+        reviewedBy: application.reviewedBy.toString(),
+        reviewedAt: application.reviewedAt,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 adminRoutes.patch("/seller-applications/:applicationId/approve", async (request, response, next) => {
