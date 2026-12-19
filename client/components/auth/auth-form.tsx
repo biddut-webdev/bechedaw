@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { Spinner } from "@/components/feedback/spinner";
 import { getBusinessIdentity } from "@/lib/api";
@@ -29,7 +28,6 @@ function validateRegistration(values: { name: string; email: string; password: s
 }
 
 export function AuthForm({ mode }: AuthFormProps) {
-  const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -77,8 +75,12 @@ export function AuthForm({ mode }: AuthFormProps) {
       if (mode === "register") setMessage("Account created. Checking your account access…");
       toast.success(mode === "register" ? "Account created. Welcome to Bechedaw!" : "Signed in successfully.");
       const identity = await getBusinessIdentity();
-      router.replace(identity.role === "seller" ? "/dashboard/seller" : "/dashboard/user");
-      router.refresh();
+      const destination = identity.role === "seller"
+        ? "/dashboard/seller"
+        : identity.role === "admin"
+          ? "/dashboard/admin"
+          : "/dashboard/user";
+      window.location.assign(destination);
     } catch (cause) {
       const failure = cause instanceof Error ? cause.message : "Authentication failed. Please try again.";
       setError(failure);

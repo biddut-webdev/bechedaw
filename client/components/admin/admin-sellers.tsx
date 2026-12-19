@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Spinner } from "@/components/feedback/spinner";
 import { protectedApi, protectedFile } from "@/lib/protected-api";
 import { toast } from "@/lib/toast";
@@ -21,6 +22,8 @@ export function AdminSellers() {
   const [refresh, setRefresh] = useState(0);
   const [result, setResult] = useState<{ key: string; sellers?: SellerRow[]; applications?: ApplicationRow[]; error?: string } | null>(null);
   const [busyApplication, setBusyApplication] = useState("");
+  const [busySeller, setBusySeller] = useState("");
+  const [rejectTarget, setRejectTarget] = useState<ApplicationRow | null>(null);
   const [actionError, setActionError] = useState("");
   const key = `${status}:${refresh}`;
 
@@ -50,6 +53,35 @@ export function AdminSellers() {
       setRefresh((value) => value + 1);
     } catch (error) {
       const message = error instanceof Error ? error.message : "The application could not be approved.";
+      setActionError(message);
+      toast.error(message);
+    } finally { setBusyApplication(""); }
+  }
+
+  async function approveSeller(sellerId: string) {
+    setBusySeller(sellerId);
+    setActionError("");
+    try {
+      await protectedApi(`/api/admin/sellers/${encodeURIComponent(sellerId)}/approve`, { method: "PATCH" });
+      toast.success("Seller account approved.");
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The seller account could not be approved.";
+      setActionError(message);
+      toast.error(message);
+    } finally { setBusySeller(""); }
+  }
+
+  async function reject(applicationId: string) {
+    setBusyApplication(applicationId);
+    setActionError("");
+    try {
+      await protectedApi(`/api/admin/seller-applications/${encodeURIComponent(applicationId)}/reject`, { method: "PATCH" });
+      toast.success("Seller application rejected.");
+      setRejectTarget(null);
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The application could not be rejected.";
       setActionError(message);
       toast.error(message);
     } finally { setBusyApplication(""); }
@@ -91,21 +123,28 @@ export function AdminSellers() {
       {current?.sellers && (current.sellers.length ? (
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           {current.sellers.map((seller) => (
-            <Link key={seller.id} href={`/dashboard/admin/sellers/${seller.id}`} className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm transition hover:border-emerald-400 hover:shadow-md">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h3 className="truncate font-bold text-stone-900">{seller.businessName || seller.name}</h3>
-                  <p className="mt-1 truncate text-sm text-stone-600">{seller.email}</p>
+            <div key={seller.id} className="rounded-2xl border border-stone-200 bg-white p-4 shadow-sm transition hover:border-emerald-400 hover:shadow-md">
+              <Link href={`/dashboard/admin/sellers/${seller.id}`} className="block rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="truncate font-bold text-stone-900">{seller.businessName || seller.name}</h3>
+                    <p className="mt-1 truncate text-sm text-stone-600">{seller.email}</p>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold capitalize ${statusTone[seller.sellerStatus ?? ""] ?? "bg-stone-100 text-stone-700"}`}>{seller.sellerStatus ?? "unspecified"}</span>
                 </div>
-                <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold capitalize ${statusTone[seller.sellerStatus ?? ""] ?? "bg-stone-100 text-stone-700"}`}>{seller.sellerStatus ?? "unspecified"}</span>
-              </div>
-            </Link>
+              </Link>
+              {seller.sellerStatus === "pending" && (
+                <button type="button" disabled={busySeller === seller.id} onClick={() => void approveSeller(seller.id)} className="mt-3 inline-flex items-center justify-center rounded-xl bg-emerald-800 px-3 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-60">
+                  {busySeller === seller.id ? "Approving…" : "Approve seller"}
+                </button>
+              )}
+            </div>
           ))}
         </div>
       ) : <div className="mt-4"><Empty text="No seller accounts match this status." /></div>)}
 
       <h2 className="mt-10 text-xl font-bold text-stone-950">Pending applications</h2>
-      <p className="mt-1 text-sm text-stone-600">Approval is available. Rejection remains unavailable pending clarification of A06.</p>
+      <p className="mt-1 text-sm text-stone-600">Approve or reject pending upgrade applications. Direct-seller rejection and resubmission rules remain pending clarification.</p>
       {current?.applications?.length ? (
         <div className="mt-4 grid gap-4">
           {current.applications.map((application) => (
@@ -121,12 +160,25 @@ export function AdminSellers() {
                   <button type="button" disabled={busyApplication === application.id} onClick={() => void approve(application.id)} className="inline-flex items-center justify-center rounded-xl bg-emerald-800 px-3 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-60">
                     {busyApplication === application.id ? <Spinner label="Approving…" className="text-sm font-bold text-white" /> : "Approve seller"}
                   </button>
+                  <button type="button" disabled={busyApplication === application.id} onClick={() => setRejectTarget(application)} className="inline-flex items-center justify-center rounded-xl border border-red-200 bg-white px-3 py-2 text-sm font-bold text-red-700 transition hover:bg-red-50 disabled:cursor-wait disabled:opacity-50">
+                    Reject
+                  </button>
                 </div>
               </div>
             </article>
           ))}
         </div>
       ) : current && !current.error ? <div className="mt-4"><Empty text="There are no pending seller applications." /></div> : null}
+      <ConfirmDialog
+        open={Boolean(rejectTarget)}
+        title="Reject this seller application?"
+        description={rejectTarget ? `"${rejectTarget.businessName}" will be marked rejected. The applicant will remain a user and receive a rejection notification.` : ""}
+        confirmLabel="Reject application"
+        tone="danger"
+        busy={Boolean(rejectTarget && busyApplication === rejectTarget.id)}
+        onConfirm={() => { if (rejectTarget) void reject(rejectTarget.id); }}
+        onCancel={() => { if (!busyApplication) setRejectTarget(null); }}
+      />
     </ProtectedFrame>
   );
 }
