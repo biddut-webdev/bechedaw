@@ -21,6 +21,7 @@
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
+    "daisyui": "^5.8.3",
     "eslint": "latest",
     "eslint-config-next": "latest",
     "postcss": "latest",

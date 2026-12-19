@@ -69,7 +69,7 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onCancel}
-            className="rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-stone-800 transition hover:bg-stone-50 disabled:opacity-50"
+            className="btn btn-outline h-auto min-h-0 rounded-xl border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-stone-800 hover:bg-stone-50 disabled:opacity-50"
           >
             {cancelLabel}
           </button>
@@ -78,8 +78,8 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={onConfirm}
-            className={`rounded-xl px-4 py-2.5 text-sm font-bold text-white transition disabled:opacity-60 ${
-              tone === "danger" ? "bg-red-700 hover:bg-red-800" : "bg-emerald-800 hover:bg-emerald-900"
+            className={`btn h-auto min-h-0 rounded-xl border-0 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-60 ${
+              tone === "danger" ? "btn-error bg-red-700 hover:bg-red-800" : "btn-primary bg-emerald-800 hover:bg-emerald-900"
             }`}
           >
             {busy ? "Working…" : confirmLabel}
