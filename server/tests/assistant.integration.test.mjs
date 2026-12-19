@@ -166,12 +166,21 @@ test("Bechedaw Assistant groundings, provider errors, validation, and privacy", 
         return new Response(JSON.stringify({ candidates: [] }), { status: 200, headers: { "content-type": "application/json" } });
       }
 
+      const replyText = providerMode === "invented-listing"
+        ? "The Approved iPhone 13 is available for 28,500 BDT. The MacBook Pro is also available for 15,000 BDT."
+        : providerMode === "invented-price"
+          ? "Approved iPhone 13 is available for 12,000 BDT."
+          : providerMode === "false-availability"
+            ? "Approved iPhone 13 is sold and unavailable."
+            : providerMode === "invented-listing-no-price"
+              ? "I recommend the MacBook Pro for your needs."
+              : "The Approved iPhone 13 is available for 28,500 BDT. I also found an Approved Bangla Novel for 450 BDT.";
       return new Response(JSON.stringify({
         candidates: [{
           content: {
             parts: [{
               text: JSON.stringify({
-                reply: "The Approved iPhone 13 is available for 28,500 BDT. I also found an Approved Bangla Novel for 450 BDT.",
+                reply: replyText,
                 recommendedListingIds: [
                   listings.approvedPhone.toString(),
                   listings.approvedPhone.toString(),
@@ -244,6 +253,24 @@ test("Bechedaw Assistant groundings, provider errors, validation, and privacy", 
     assert.equal(faq.status, 200, JSON.stringify(faq.body));
     assert.ok(faq.body.listings.length >= 1);
     assert.equal(faq.body.listings.every((listing) => [listings.approvedPhone.toString(), listings.approvedBook.toString()].includes(listing.id)), true);
+
+    // Adversarial provider prose must never introduce unsupported listing, price, or availability claims.
+    for (const [mode, forbidden, required] of [
+      ["invented-listing", /MacBook Pro|15,000/, /Approved iPhone 13.*28,500 BDT/],
+      ["invented-price", /12,000/, /Approved iPhone 13.*28,500 BDT/],
+      ["false-availability", /\bsold\b|unavailable/i, /Approved iPhone 13/],
+      ["invented-listing-no-price", /MacBook Pro/i, /Approved iPhone 13/],
+    ]) {
+      providerMode = mode;
+      const grounded = await call("/api/assistant/chat", { method: "POST", body: { message: "I need an iPhone under 30,000 BDT" } });
+      assert.equal(grounded.status, 200, mode);
+      assert.doesNotMatch(grounded.body.reply, forbidden, `${mode} must be replaced with catalog-grounded text`);
+      assert.match(grounded.body.reply, required, `${mode} fallback must use real catalog data`);
+      assert.deepEqual(grounded.body.listings.map((listing) => listing.id), [
+        listings.approvedPhone.toString(),
+        listings.approvedBook.toString(),
+      ]);
+    }
 
     for (const mode of ["network-error", "http-error", "invalid-json", "empty-candidate"]) {
       providerMode = mode;
