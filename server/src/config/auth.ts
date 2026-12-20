@@ -61,6 +61,7 @@ export const auth = betterAuth({
             profileImage: user.image,
             role: seller ? "seller" : "user",
             ...(seller ? { sellerStatus: "pending" } : {}),
+            ...(seller ? { identityVerificationStatus: "unverified" } : {}),
             isBanned: false,
             wishlist: [],
             createdAt: user.createdAt ?? now,
