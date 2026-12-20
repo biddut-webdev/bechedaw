@@ -369,7 +369,9 @@ test("seller applications and explicitly defined admin governance flows", {
     });
     assert.equal(directSellerListing.status, 201, JSON.stringify(directSellerListing.body));
     assert.equal(directSellerListing.body.listing.status, "pending");
-    assert.equal((await call(`/api/listings/${directSellerListing.body.listing.id}`, { method: "DELETE", token: directSeller.token })).status, 204);
+    const directSellerDelete = await call(`/api/listings/${directSellerListing.body.listing.id}`, { method: "DELETE", token: directSeller.token, parseJson: false });
+    assert.equal(directSellerDelete.status, 204);
+    assert.equal(await directSellerDelete.response.text(), "", "seller listing DELETE returns an empty 204 body");
 
     const createdListing = await call("/api/listings", { method: "POST", token: listingSeller.token, body: listingPayload("S5 pending listing") });
     assert.equal(createdListing.status, 201, JSON.stringify(createdListing.body));
@@ -471,11 +473,15 @@ test("seller applications and explicitly defined admin governance flows", {
     const deleteId = new ObjectId(deleteListing.body.listing.id);
     const historicalOrderId = new ObjectId();
     await database.collection("orders").insertOne({ _id: historicalOrderId, listingId: deleteId, buyerId: applicant.businessUser._id, sellerId: listingSeller.businessUser._id, amount: 20, status: "delivered", paymentStatus: "paid", createdAt: new Date() });
-    assert.equal((await call(`/api/listings/${deleteId}`, { method: "DELETE", token: listingSeller.token })).status, 204);
+    const deletedListing = await call(`/api/listings/${deleteId}`, { method: "DELETE", token: listingSeller.token, parseJson: false });
+    assert.equal(deletedListing.status, 204);
+    assert.equal(await deletedListing.response.text(), "", "listing DELETE returns an empty 204 body");
     assert.ok(await database.collection("orders").findOne({ _id: historicalOrderId }), "listing deletion leaves historical order record unchanged");
     assert.equal(await database.collection("listings").findOne({ _id: deleteId }), null);
 
-    assert.equal((await call(`/api/admin/listings/${listingId}`, { method: "DELETE", token: admin.token })).status, 204);
+    const adminDeletedListing = await call(`/api/admin/listings/${listingId}`, { method: "DELETE", token: admin.token, parseJson: false });
+    assert.equal(adminDeletedListing.status, 204);
+    assert.equal(await adminDeletedListing.response.text(), "", "admin listing DELETE returns an empty 204 body");
     assert.ok(await database.collection("orders").findOne({ _id: orderForEdit }), "admin removal leaves the confirmed order unchanged");
     assert.equal((await call(`/api/admin/listings/${expensiveListingId}`, { method: "DELETE", token: admin.token })).status, 204);
     assert.equal((await call(`/api/admin/listings/${rejectedListingId}`, { method: "DELETE", token: admin.token })).status, 204);
@@ -483,7 +489,9 @@ test("seller applications and explicitly defined admin governance flows", {
     await database.collection("orders").deleteOne({ _id: new ObjectId(preSuspensionOrder.body.order.id) });
     await database.collection("listings").deleteOne({ _id: new ObjectId(listingId) });
     await database.collection("listings").deleteOne({ _id: new ObjectId(suspensionListingId) });
-    assert.equal((await call(`/api/admin/categories/${categoryId}`, { method: "DELETE", token: admin.token })).status, 204);
+    const adminDeletedCategory = await call(`/api/admin/categories/${categoryId}`, { method: "DELETE", token: admin.token, parseJson: false });
+    assert.equal(adminDeletedCategory.status, 204);
+    assert.equal(await adminDeletedCategory.response.text(), "", "admin category DELETE returns an empty 204 body");
     const categoriesAfterDelete = await call("/api/admin/categories", { token: admin.token });
     assert.equal(categoriesAfterDelete.body.categories.some((category) => category.id === categoryId), false);
 

@@ -64,25 +64,25 @@ export function HowItWorks() {
       number: "01",
       title: "Create your account",
       description: "Join as a Buyer or Seller and make this marketplace yours.",
-      icon: <><circle cx="12" cy="8" r="3.25" /><path d="M5.5 20c.6-3.5 3-5.5 6.5-5.5s5.9 2 6.5 5.5" /><path d="M19 7v5M16.5 9.5h5" /></>,
+      icon: <><circle key="person" cx="12" cy="8" r="3.25" /><path key="body" d="M5.5 20c.6-3.5 3-5.5 6.5-5.5s5.9 2 6.5 5.5" /><path key="add" d="M19 7v5M16.5 9.5h5" /></>,
     },
     {
       number: "02",
       title: "List or discover",
       description: "Share a well-loved item or browse for something you need.",
-      icon: <><path d="M4 7.5V5.5A1.5 1.5 0 0 1 5.5 4h3l2 2H18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5Z" /><path d="M8.5 13.5h7M8.5 17h4.5" /></>,
+      icon: <><path key="folder" d="M4 7.5V5.5A1.5 1.5 0 0 1 5.5 4h3l2 2H18a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7.5Z" /><path key="details" d="M8.5 13.5h7M8.5 17h4.5" /></>,
     },
     {
       number: "03",
       title: "Complete a secure transaction",
       description: "Connect with confidence and keep the important details clear.",
-      icon: <><path d="M12 3.5 19 6v5.5c0 4.2-2.8 7.2-7 9-4.2-1.8-7-4.8-7-9V6l7-2.5Z" /><path d="m9 12 2 2 4-4" /></>,
+      icon: <><path key="shield" d="M12 3.5 19 6v5.5c0 4.2-2.8 7.2-7 9-4.2-1.8-7-4.8-7-9V6l7-2.5Z" /><path key="check" d="m9 12 2 2 4-4" /></>,
     },
     {
       number: "04",
       title: "Enjoy and review",
       description: "Receive your find and help the community with a thoughtful review.",
-      icon: <><path d="m12 4 2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.6-4.8 2.6.9-5.4-3.9-3.8 5.4-.8L12 4Z" /></>,
+      icon: <><path key="star" d="m12 4 2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.6-4.8 2.6.9-5.4-3.9-3.8 5.4-.8L12 4Z" /></>,
     },
   ];
   return (
@@ -100,14 +100,16 @@ export function HowItWorks() {
               key={step.number}
               className="rounded-2xl border border-stone-200 bg-[#fbfaf7] p-6 transition hover:-translate-y-1 hover:shadow-lg"
             >
-              <div className="flex items-center justify-between gap-3">
-                <span className="grid h-12 w-12 place-items-center rounded-2xl bg-emerald-100 text-sm font-extrabold text-emerald-900">{step.number}</span>
-                <span aria-hidden="true" className="grid h-12 w-12 place-items-center rounded-2xl bg-white text-emerald-800 shadow-sm ring-1 ring-emerald-100">
-                  <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{step.icon}</svg>
-                </span>
+              <div className="h-full">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="grid h-12 w-12 place-items-center rounded-2xl bg-emerald-100 text-sm font-extrabold text-emerald-900">{step.number}</span>
+                  <span aria-hidden="true" className="grid h-12 w-12 place-items-center rounded-2xl bg-white text-emerald-800 shadow-sm ring-1 ring-emerald-100">
+                    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{step.icon}</svg>
+                  </span>
+                </div>
+                <h3 className="mt-5 text-lg font-bold text-stone-900">{step.title}</h3>
+                <p className="mt-2 text-sm leading-6 text-stone-600">{step.description}</p>
               </div>
-              <h3 className="mt-5 text-lg font-bold text-stone-900">{step.title}</h3>
-              <p className="mt-2 text-sm leading-6 text-stone-600">{step.description}</p>
             </motion.article>
           ))}
         </div>
@@ -125,7 +127,7 @@ export function WhyChooseUs() {
     ["✦", "AI Shopping Assistant", "A smarter way to get help finding your next useful thing."],
   ];
   return (
-    <section className="bg-[#f5f3ed] py-20 sm:py-24"><div className="mx-auto max-w-7xl px-5 sm:px-8"><div className="flex flex-wrap items-end justify-between gap-6"><motion.div {...motionProps} className="max-w-2xl"><p className="text-xs font-extrabold uppercase tracking-[0.2em] text-emerald-800">More than a marketplace</p><h2 className="mt-3 text-3xl font-extrabold text-stone-900 sm:text-4xl">A thoughtful way to shop and share</h2></motion.div><Link href="/assistant" className="inline-flex rounded-full bg-emerald-800 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-900">Try Bechedaw Assistant <span aria-hidden="true" className="ml-2">→</span></Link></div><div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">{benefits.map(([icon, title, description], index) => <motion.article {...motionProps} transition={{ ...motionProps.transition, delay: index * 0.04 }} key={title} className="rounded-2xl bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md"><span key="benefit-icon" aria-hidden="true" className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-100 text-lg font-black text-emerald-900">{icon}</span><h3 key="benefit-title" className="mt-5 font-bold text-stone-900">{title}</h3><p key="benefit-description" className="mt-2 text-sm leading-6 text-stone-600">{description}</p></motion.article>)}</div></div></section>
+    <section className="bg-[#f5f3ed] py-20 sm:py-24"><div className="mx-auto max-w-7xl px-5 sm:px-8"><div className="flex flex-wrap items-end justify-between gap-6"><motion.div {...motionProps} className="max-w-2xl"><p className="text-xs font-extrabold uppercase tracking-[0.2em] text-emerald-800">More than a marketplace</p><h2 className="mt-3 text-3xl font-extrabold text-stone-900 sm:text-4xl">A thoughtful way to shop and share</h2></motion.div><Link href="/assistant" className="inline-flex rounded-full bg-emerald-800 px-5 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-900">Try Bechedaw Assistant <span aria-hidden="true" className="ml-2">→</span></Link></div><div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">{benefits.map(([icon, title, description], index) => <motion.article {...motionProps} transition={{ ...motionProps.transition, delay: index * 0.04 }} key={title} className="rounded-2xl bg-white p-5 shadow-sm transition hover:-translate-y-1 hover:shadow-md"><div className="h-full"><span aria-hidden="true" className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-100 text-lg font-black text-emerald-900">{icon}</span><h3 className="mt-5 font-bold text-stone-900">{title}</h3><p className="mt-2 text-sm leading-6 text-stone-600">{description}</p></div></motion.article>)}</div></div></section>
   );
 }
 

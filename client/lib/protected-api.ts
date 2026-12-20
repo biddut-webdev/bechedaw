@@ -1,4 +1,5 @@
 import { authClient } from "./auth-client";
+import { readJsonResponse } from "./json-response";
 
 const apiOrigin = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000";
 
@@ -16,7 +17,7 @@ export async function protectedApi<T>(path: string, init: RequestInit = {}): Pro
     const result = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(result?.error ?? "The request could not be completed.");
   }
-  return response.json() as Promise<T>;
+  return readJsonResponse<T>(response);
 }
 
 export async function protectedFile(path: string): Promise<Blob> {

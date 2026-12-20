@@ -51,6 +51,11 @@ export function ListingDetails({ listingId }: { listingId: string }) {
         <Link href={`/categories/${listing.category.id}`} className="text-xs font-extrabold uppercase tracking-[0.18em] text-emerald-800 hover:underline">{listing.category.name}</Link>
         <h1 className="mt-3 text-3xl font-extrabold tracking-tight text-stone-900 sm:text-4xl">{listing.title}</h1>
         <p className="mt-4 text-3xl font-black text-emerald-900">{money(listing.price)}</p>
+        <p className="mt-2 text-sm font-semibold text-stone-700">
+          Seller trust: {listing.sellerTrust.averageRating === null
+            ? `New · ${listing.sellerTrust.reviewCount} verified reviews`
+            : `${listing.sellerTrust.averageRating.toFixed(1)} / 5 · ${listing.sellerTrust.reviewCount} verified ${listing.sellerTrust.reviewCount === 1 ? "review" : "reviews"}`}
+        </p>
         <div className="mt-5 flex flex-wrap gap-2"><span className="rounded-full bg-amber-100 px-3 py-1.5 text-xs font-bold capitalize text-amber-900">{listing.condition}</span><span className="rounded-full bg-stone-100 px-3 py-1.5 text-xs font-semibold text-stone-700">{listing.location || "Location not listed"}</span></div>
         <div className="my-7 h-px bg-stone-200"/><h2 className="text-sm font-extrabold uppercase tracking-[0.14em] text-stone-800">About this find</h2><p className="mt-3 whitespace-pre-line leading-7 text-stone-600">{listing.description}</p>
         {canBuy ? (<>

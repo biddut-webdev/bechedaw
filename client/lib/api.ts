@@ -7,6 +7,7 @@ export interface BusinessIdentity {
   profileImage: string;
   role: "admin" | "user" | "seller";
   sellerStatus?: "pending" | "approved" | "rejected";
+  identityVerificationStatus?: "unverified" | "verified";
   phone?: string;
   address?: string | Record<string, unknown>;
   businessName?: string;

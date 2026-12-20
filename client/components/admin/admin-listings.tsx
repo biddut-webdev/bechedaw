@@ -222,9 +222,16 @@ export function AdminCategories() {
 
     setBusy(true);
     try {
-      await protectedApi(editing ? `/api/admin/categories/${editing}` : "/api/admin/categories", {
+      const { category } = await protectedApi<{ category: Category }>(editing ? `/api/admin/categories/${editing}` : "/api/admin/categories", {
         method: editing ? "PATCH" : "POST",
         body: JSON.stringify({ name, description, image, isActive: values.isActive }),
+      });
+      setCategories((current) => {
+        const existing = current ?? [];
+        const updated = existing.some((item) => item.id === category.id)
+          ? existing.map((item) => item.id === category.id ? category : item)
+          : [...existing, category];
+        return updated.sort((left, right) => left.name.localeCompare(right.name));
       });
       toast.success(editing ? "Category updated." : "Category created.");
       setEditing("");
@@ -246,6 +253,7 @@ export function AdminCategories() {
     setError("");
     try {
       await protectedApi(`/api/admin/categories/${encodeURIComponent(target.id)}`, { method: "DELETE" });
+      setCategories((current) => current?.filter((category) => category.id !== target.id) ?? []);
       toast.success(`Category "${target.name}" was deleted.`);
       setDeleteTarget(null);
       if (editing === target.id) { setEditing(""); setValues(empty); }
@@ -310,7 +318,7 @@ export function AdminCategories() {
                 </span>
               </div>
               <div className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-start">
-                <button type="button" onClick={() => { setEditing(category.id); setValues({ name: category.name, description: category.description, image: category.image, isActive: category.isActive }); setError(""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="text-sm font-bold text-emerald-800 hover:underline">Edit</button>
+                <button type="button" onClick={() => { setEditing(category.id); setValues({ name: category.name ?? "", description: category.description ?? "", image: category.image ?? "", isActive: category.isActive ?? false }); setError(""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="text-sm font-bold text-emerald-800 hover:underline">Edit</button>
                 <button type="button" onClick={() => setDeleteTarget(category)} className="text-sm font-bold text-red-700 hover:underline">Delete</button>
               </div>
             </div>

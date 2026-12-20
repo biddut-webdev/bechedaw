@@ -17,6 +17,7 @@ type Order = {
   seller: { id: string; name: string; email: string; businessName?: string } | null;
   payments: Payment[];
   review?: { id: string; rating: number; comment: string; createdAt: string } | null;
+  refundRequests?: Array<{ id: string; status: string; requestedAt: string; reviewedAt?: string }>;
 };
 
 const money = (value: number) => `${value.toFixed(2)} BDT`;
@@ -46,6 +47,18 @@ const shippingFields: Array<[keyof CheckoutValues, string]> = [
   ["country", "Country"],
 ];
 
+const MAX_VERIFICATION_POLLS = 10;
+const VERIFICATION_POLL_MS = 3000;
+
+function isValidStripeCheckoutUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === "https:" && url.hostname === "checkout.stripe.com";
+  } catch {
+    return false;
+  }
+}
+
 export function Checkout({ listingId }: { listingId: string }) {
   const [listing, setListing] = useState<Order["listing"]>(null);
   const [listingLoading, setListingLoading] = useState(true);
@@ -53,6 +66,7 @@ export function Checkout({ listingId }: { listingId: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [createdOrderId, setCreatedOrderId] = useState("");
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -70,6 +84,7 @@ export function Checkout({ listingId }: { listingId: string }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submittingRef.current || createdOrderId) return;
     setError("");
     const missing = shippingFields.find(([key]) => !values[key].trim());
     if (missing) {
@@ -79,16 +94,29 @@ export function Checkout({ listingId }: { listingId: string }) {
       return;
     }
 
+    const shippingAddress: CheckoutValues = {
+      name: values.name.trim(),
+      phone: values.phone.trim(),
+      address: values.address.trim(),
+      city: values.city.trim(),
+      postalCode: values.postalCode.trim(),
+      country: values.country.trim(),
+    };
+
+    submittingRef.current = true;
     setBusy(true);
     let createdId = "";
     try {
       const created = await protectedApi<{ order: Order }>("/api/orders", {
         method: "POST",
-        body: JSON.stringify({ listingId, shippingAddress: values }),
+        body: JSON.stringify({ listingId, shippingAddress }),
       });
       createdId = created.order.id;
       setCreatedOrderId(createdId);
       const payment = await protectedApi<{ paymentUrl: string }>(`/api/payments/orders/${encodeURIComponent(createdId)}`, { method: "POST" });
+      if (!isValidStripeCheckoutUrl(payment.paymentUrl)) {
+        throw new Error("The payment gateway did not return a valid Stripe Checkout URL.");
+      }
       window.location.assign(payment.paymentUrl);
     } catch (cause) {
       const base = cause instanceof Error ? cause.message : "Checkout could not be started.";
@@ -96,6 +124,7 @@ export function Checkout({ listingId }: { listingId: string }) {
       setError(message);
       toast.error(message);
       setBusy(false);
+      submittingRef.current = false;
     }
   }
 
@@ -103,7 +132,7 @@ export function Checkout({ listingId }: { listingId: string }) {
     <main className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
       <Link href={`/listings/${listingId}`} className="text-sm font-bold text-emerald-800 hover:underline">← Back to listing</Link>
       <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-stone-950">Checkout</h1>
-      <p className="mt-2 text-stone-600">Confirm the delivery address before continuing to SSLCommerz. The amount is always taken from the listing price.</p>
+      <p className="mt-2 text-stone-600">Confirm the delivery address before continuing to Stripe Checkout. The amount is always taken from the listing price.</p>
       {error && <Alert>{error}</Alert>}
 
       {listingLoading && (
@@ -111,7 +140,6 @@ export function Checkout({ listingId }: { listingId: string }) {
           <Spinner label="Loading listing details…" />
         </div>
       )}
-
       {listing && (
         <section className="mt-6 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
           <p className="text-xs font-bold uppercase tracking-wider text-stone-500">Order summary</p>
@@ -137,7 +165,7 @@ export function Checkout({ listingId }: { listingId: string }) {
             <button disabled={busy || !listing} className={`w-full sm:w-auto ${primaryButton}`}>
               {busy ? <Spinner label="Starting secure checkout…" className="text-sm font-bold text-white" /> : "Confirm address and pay"}
             </button>
-            <p className="mt-2 text-xs text-stone-500">You will be redirected to SSLCommerz to complete payment securely.</p>
+            <p className="mt-2 text-xs text-stone-500">You will be redirected to Stripe Checkout (Test Mode) to complete payment securely. Orders are only marked paid after backend verification.</p>
           </div>
         </form>
       )}
@@ -208,14 +236,75 @@ export function BuyerOrders({ basePath = "/dashboard/user/orders" }: { basePath?
   );
 }
 
-function paymentFeedback(payment: string): { tone: "success" | "error" | "info"; message: string } | null {
-  if (!payment) return null;
-  if (payment === "success") return { tone: "success", message: "Payment successful. Your payment has been verified." };
-  if (payment === "verification-pending") return { tone: "info", message: "Your payment is still pending verification. Refresh the order in a moment." };
-  if (payment === "verification-failed") return { tone: "error", message: "Payment verification failed. No paid status was recorded." };
-  if (payment === "fail") return { tone: "error", message: "Payment failed. You can retry payment from this order." };
-  if (payment === "cancel") return { tone: "info", message: "Payment was cancelled. You can retry payment from this order." };
-  return { tone: "info", message: "Payment result could not be determined. Check the order status below." };
+type PaymentNotice = { key: string; tone: "success" | "error" | "info"; message: string };
+
+function paymentFeedback(payment: string, order: Order | null, hasPendingPayment: boolean, isPolling: boolean): PaymentNotice | null {
+  if (!payment || !order) return null;
+
+  if (order.paymentStatus === "paid") {
+    return {
+      key: "verified-paid",
+      tone: "success",
+      message: "Payment verified by the server. Your order is confirmed and your receipt is available below.",
+    };
+  }
+  if (order.paymentStatus === "refunded") {
+    return {
+      key: "refunded",
+      tone: "info",
+      message: "This order's payment is marked refunded by the server.",
+    };
+  }
+  if (payment === "cancel") {
+    return hasPendingPayment
+      ? {
+          key: "cancel-pending",
+          tone: "info",
+          message: "Payment was cancelled on Stripe Checkout. No charge was confirmed. Your previous checkout attempt is still pending until Stripe expires the session, so another checkout cannot be started yet.",
+        }
+      : {
+          key: "cancel",
+          tone: "info",
+          message: "Payment was cancelled. No charge was confirmed. You can retry payment from this order.",
+        };
+  }
+  if (payment === "verification-failed") {
+    return {
+      key: "verification-failed",
+      tone: "error",
+      message: "Payment verification failed. No paid status was recorded.",
+    };
+  }
+  if (payment === "fail") {
+    return {
+      key: "fail",
+      tone: "error",
+      message: hasPendingPayment
+        ? "Payment failed. A payment attempt is still awaiting confirmation before retrying."
+        : "Payment failed. No paid status was recorded. You can retry payment from this order.",
+    };
+  }
+  if (order.paymentStatus === "failed") {
+    return {
+      key: "backend-failed",
+      tone: "error",
+      message: "Payment failed according to the server. No paid status was recorded. You can retry payment from this order.",
+    };
+  }
+  if (payment === "verification-pending" || payment === "success") {
+    return {
+      key: isPolling ? "awaiting-verification-polling" : "awaiting-verification-idle",
+      tone: "info",
+      message: isPolling
+        ? "Your payment is awaiting backend verification from Stripe. We never mark an order paid from the return URL alone. Checking status automatically…"
+        : "Your payment is still awaiting backend verification from Stripe. We never mark an order paid from the return URL alone. Refresh status to check again.",
+    };
+  }
+  return {
+    key: "unknown",
+    tone: "info",
+    message: "Payment result could not be determined. Check the verified order status below.",
+  };
 }
 
 export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", payment = "" }: { orderId: string; basePath?: string; payment?: string }) {
@@ -224,15 +313,40 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [cancellingPending, setCancellingPending] = useState(false);
+  const [cancellingOrder, setCancellingOrder] = useState(false);
+  const [requestingRefund, setRequestingRefund] = useState(false);
+  const [pollCount, setPollCount] = useState(0);
   const [busyAction, setBusyAction] = useState<"" | "pay" | "delivered" | "shipped">("");
   const [downloadingId, setDownloadingId] = useState("");
-  const paymentNotice = paymentFeedback(payment);
-  const notifiedPayment = useRef("");
+  const notifiedPaymentKey = useRef("");
+  const payingRef = useRef(false);
+  const autoCancelledRef = useRef(false);
+  const lastPaymentStatusRef = useRef("");
+
+  const pendingPayment = order && order.paymentStatus !== "paid"
+    ? order.payments.find((item) => item.status === "pending")
+    : undefined;
+  const shouldPollPayment = Boolean(
+    order
+    && order.status === "pending"
+    && order.paymentStatus === "unpaid"
+    && payment !== "cancel"
+    && (payment === "verification-pending" || payment === "success" || Boolean(pendingPayment))
+    && pollCount < MAX_VERIFICATION_POLLS,
+  );
+  const paymentNotice = paymentFeedback(payment, order, Boolean(pendingPayment), shouldPollPayment);
 
   useEffect(() => {
     let active = true;
     protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}`)
-      .then((data) => { if (active) setOrder(data.order); })
+      .then((data) => {
+        if (!active) return;
+        lastPaymentStatusRef.current = data.order.paymentStatus;
+        setOrder(data.order);
+        setError("");
+      })
       .catch((cause: unknown) => {
         if (!active) return;
         const message = cause instanceof Error ? cause.message : "Could not load this order.";
@@ -243,20 +357,214 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
   }, [orderId, refresh]);
 
   useEffect(() => {
-    if (!paymentNotice || notifiedPayment.current === payment) return;
-    notifiedPayment.current = payment;
+    if (payment !== "cancel" || !pendingPayment || autoCancelledRef.current) return;
+    autoCancelledRef.current = true;
+    let active = true;
+    const cancelOnReturn = async () => {
+      await Promise.resolve();
+      if (!active) return;
+      setCancellingPending(true);
+      try {
+        const result = await protectedApi<{ cancelled?: boolean; verified?: boolean }>(`/api/payments/orders/${encodeURIComponent(orderId)}/cancel`, { method: "POST" });
+        const fresh = await protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}`);
+        if (!active) return;
+        lastPaymentStatusRef.current = fresh.order.paymentStatus;
+        setOrder(fresh.order);
+        if (result.verified || fresh.order.paymentStatus === "paid") {
+          notifiedPaymentKey.current = "verified-paid";
+          const message = "Payment verified! Your order is confirmed.";
+          setNotice(message);
+          toast.success(message);
+        } else if (result.cancelled) {
+          notifiedPaymentKey.current = "cancel";
+          toast.info("Cancelled checkout attempt cleared. You can retry payment now.");
+        }
+      } catch (cause: unknown) {
+        if (!active) return;
+        const message = cause instanceof Error ? cause.message : "Could not cancel the pending checkout session.";
+        setError(message);
+        toast.error(message);
+      } finally {
+        if (active) setCancellingPending(false);
+      }
+    };
+    void cancelOnReturn();
+    return () => { active = false; };
+  }, [orderId, payment, pendingPayment]);
+
+  useEffect(() => {
+    if (!shouldPollPayment) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      protectedApi(`/api/payments/orders/${encodeURIComponent(orderId)}/reconcile`, { method: "POST" })
+        .catch(() => undefined)
+        .then(() => protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}`))
+        .then((data) => {
+          if (!active) return;
+          const previousStatus = lastPaymentStatusRef.current;
+          lastPaymentStatusRef.current = data.order.paymentStatus;
+          setOrder(data.order);
+          if (previousStatus !== "paid" && data.order.paymentStatus === "paid") {
+            notifiedPaymentKey.current = "verified-paid";
+            toast.success("Payment verified! Your order is confirmed.");
+          } else if (previousStatus !== "failed" && data.order.paymentStatus === "failed") {
+            notifiedPaymentKey.current = payment === "fail" ? "fail" : "backend-failed";
+            toast.error("Payment failed. No paid status was recorded.");
+          }
+          setPollCount((count) => count + 1);
+        })
+        .catch(() => {
+          if (active) setPollCount((count) => count + 1);
+        });
+    }, VERIFICATION_POLL_MS);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [orderId, payment, pollCount, shouldPollPayment]);
+
+  useEffect(() => {
+    if (!paymentNotice || notifiedPaymentKey.current === paymentNotice.key) return;
+    // Do not toast twice when transitioning from polling to idle pending text.
+    if (paymentNotice.key === "awaiting-verification-idle" && notifiedPaymentKey.current === "awaiting-verification-polling") {
+      notifiedPaymentKey.current = paymentNotice.key;
+      return;
+    }
+    notifiedPaymentKey.current = paymentNotice.key;
     if (paymentNotice.tone === "success") toast.success(paymentNotice.message);
     else if (paymentNotice.tone === "error") toast.error(paymentNotice.message);
     else toast.info(paymentNotice.message);
-  }, [payment, paymentNotice]);
+  }, [paymentNotice]);
+
+  async function refreshStatus() {
+    if (checkingStatus) return;
+    setCheckingStatus(true);
+    setError("");
+    setNotice("");
+    try {
+      let reconcileError = "";
+      if (order && order.paymentStatus !== "paid") {
+        try {
+          await protectedApi(`/api/payments/orders/${encodeURIComponent(orderId)}/reconcile`, { method: "POST" });
+        } catch (cause) {
+          reconcileError = cause instanceof Error ? cause.message : "";
+        }
+      }
+      const data = await protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}`);
+      const wasPaid = lastPaymentStatusRef.current === "paid";
+      lastPaymentStatusRef.current = data.order.paymentStatus;
+      setOrder(data.order);
+      setPollCount(0);
+      if (data.order.paymentStatus === "paid" && !wasPaid) {
+        const message = "Payment verified! Your order is confirmed.";
+        notifiedPaymentKey.current = "verified-paid";
+        setNotice(message);
+        toast.success(message);
+      } else if (data.order.paymentStatus === "paid") {
+        notifiedPaymentKey.current = "verified-paid";
+        toast.success("Payment status is verified and paid.");
+      } else if (reconcileError) {
+        setError(reconcileError);
+        toast.error(reconcileError);
+      } else if (data.order.paymentStatus === "failed") {
+        notifiedPaymentKey.current = payment === "fail" ? "fail" : "backend-failed";
+        toast.error("Payment is marked failed by the server.");
+      } else {
+        toast.info("Status checked. Payment is still awaiting backend verification.");
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Could not refresh order status.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setCheckingStatus(false);
+    }
+  }
+
+  async function cancelPending() {
+    if (cancellingPending) return;
+    setCancellingPending(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await protectedApi<{ cancelled?: boolean; verified?: boolean }>(`/api/payments/orders/${encodeURIComponent(orderId)}/cancel`, { method: "POST" });
+      const data = await protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}`);
+      lastPaymentStatusRef.current = data.order.paymentStatus;
+      setOrder(data.order);
+      if (result.verified || data.order.paymentStatus === "paid") {
+        notifiedPaymentKey.current = "verified-paid";
+        const message = "Payment verified! Your order is confirmed.";
+        setNotice(message);
+        toast.success(message);
+      } else {
+        const message = "Pending checkout session cancelled. You can retry payment now.";
+        setNotice(message);
+        toast.info(message);
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Could not cancel the pending payment attempt.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setCancellingPending(false);
+    }
+  }
+
+  async function cancelOrder() {
+    if (cancellingOrder) return;
+    setCancellingOrder(true);
+    setError("");
+    setNotice("");
+    try {
+      if (pendingPayment) {
+        const paymentResult = await protectedApi<{ verified?: boolean }>(`/api/payments/orders/${encodeURIComponent(orderId)}/cancel`, { method: "POST" });
+        if (paymentResult.verified) {
+          const paid = await protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}`);
+          setOrder(paid.order);
+          toast.info("Stripe confirmed payment; this order must use the refund request workflow.");
+          return;
+        }
+      }
+      const result = await protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}/cancel`, { method: "POST" });
+      setOrder(result.order);
+      setNotice("Order cancelled.");
+      toast.success("Order cancelled.");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "The order could not be cancelled.";
+      setError(message);
+      toast.error(message);
+      setRefresh((value) => value + 1);
+    } finally { setCancellingOrder(false); }
+  }
+
+  async function requestRefund() {
+    if (requestingRefund) return;
+    setRequestingRefund(true);
+    setError("");
+    try {
+      await protectedApi(`/api/payments/orders/${encodeURIComponent(orderId)}/refunds`, { method: "POST" });
+      const fresh = await protectedApi<{ order: Order }>(`/api/orders/${encodeURIComponent(orderId)}`);
+      setOrder(fresh.order);
+      toast.success("Refund request sent to an administrator.");
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Refund request could not be submitted.";
+      setError(message);
+      toast.error(message);
+    } finally { setRequestingRefund(false); }
+  }
 
   async function pay() {
+    if (payingRef.current || pendingPayment) return;
+    payingRef.current = true;
     setBusy(true);
     setBusyAction("pay");
     setError("");
     setNotice("");
     try {
       const result = await protectedApi<{ paymentUrl: string }>(`/api/payments/orders/${encodeURIComponent(orderId)}`, { method: "POST" });
+      if (!isValidStripeCheckoutUrl(result.paymentUrl)) {
+        throw new Error("The payment gateway did not return a valid Stripe Checkout URL.");
+      }
       window.location.assign(result.paymentUrl);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Payment could not be started.";
@@ -264,6 +572,8 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
       toast.error(message);
       setBusy(false);
       setBusyAction("");
+      payingRef.current = false;
+      setRefresh((value) => value + 1);
     }
   }
 
@@ -312,7 +622,15 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
   const backLabel = basePath === "/dashboard/seller/purchases" ? "← My purchases" : "← My orders";
 
   if (error && !order) {
-    return <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6"><Alert>{error}</Alert><Link href={basePath} className={`mt-4 ${secondaryButton}`}>{backLabel}</Link></main>;
+    return (
+      <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
+        <Alert>
+          {error}{" "}
+          <button type="button" onClick={() => { setError(""); setRefresh((value) => value + 1); }} className="font-bold underline">Try again</button>
+        </Alert>
+        <Link href={basePath} className={`mt-4 ${secondaryButton}`}>{backLabel}</Link>
+      </main>
+    );
   }
   if (!order) {
     return (
@@ -390,14 +708,58 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
           </ul>
         ) : <p className="mt-2 text-sm text-stone-500">No payment attempts yet.</p>}
         {order.status === "pending" && ["unpaid", "failed"].includes(order.paymentStatus) && (
-          <button type="button" disabled={busy} onClick={() => void pay()} className={`mt-5 ${primaryButton}`}>
-            {busy && busyAction === "pay" ? <Spinner label="Opening payment…" className="text-sm font-bold text-white" /> : order.paymentStatus === "failed" ? "Retry payment" : "Pay securely"}
-          </button>
+          pendingPayment ? (
+            <div role="status" className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+              <p className="font-bold">Payment attempt pending verification</p>
+              <p className="mt-1 break-words text-amber-900">
+                Checkout attempt <span className="font-mono text-xs">{pendingPayment.transactionId}</span> is awaiting confirmation from Stripe. To prevent duplicate charges, a new payment cannot be started until this attempt is verified or cancelled.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" disabled={checkingStatus || cancellingPending} onClick={() => void refreshStatus()} className={secondaryButton}>
+                  {checkingStatus ? <Spinner label="Checking status…" className="text-sm font-bold text-stone-800" /> : "Refresh status"}
+                </button>
+                <button type="button" disabled={cancellingPending || checkingStatus} onClick={() => void cancelPending()} className={secondaryButton}>
+                  {cancellingPending ? <Spinner label="Cancelling session…" className="text-sm font-bold text-stone-800" /> : "Cancel attempt & retry"}
+                </button>
+                <button type="button" disabled={cancellingOrder || cancellingPending} onClick={() => void cancelOrder()} className={secondaryButton}>
+                  {cancellingOrder ? "Cancelling order…" : "Cancel order"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <button type="button" disabled={busy} onClick={() => void pay()} className={primaryButton}>
+                {busy && busyAction === "pay" ? <Spinner label="Opening Stripe Checkout…" className="text-sm font-bold text-white" /> : order.paymentStatus === "failed" ? "Retry payment" : "Pay securely"}
+              </button>
+              <button type="button" disabled={cancellingOrder} onClick={() => void cancelOrder()} className={secondaryButton}>
+                {cancellingOrder ? "Cancelling order…" : "Cancel order"}
+              </button>
+              {(payment === "verification-pending" || payment === "success") && (
+                <button type="button" disabled={checkingStatus} onClick={() => void refreshStatus()} className={secondaryButton}>
+                  {checkingStatus ? <Spinner label="Checking status…" className="text-sm font-bold text-stone-800" /> : "Refresh status"}
+                </button>
+              )}
+              <p className="w-full text-xs text-stone-500">You will be redirected to Stripe Checkout (Test Mode). Status updates only after backend verification.</p>
+            </div>
+          )
         )}
         {order.status === "shipped" && (
           <button type="button" disabled={busy} onClick={() => void updateStatus("delivered")} className={`mt-5 ${primaryButton}`}>
             {busy && busyAction === "delivered" ? <Spinner label="Updating…" className="text-sm font-bold text-white" /> : "Mark as delivered"}
           </button>
+        )}
+        {order.paymentStatus === "paid" && !["cancelled", "refunded"].includes(order.status) && (
+          <div className="mt-5 border-t border-stone-100 pt-4">
+            {order.refundRequests?.map((refund) => (
+              <p key={refund.id} className="mb-2 text-sm text-stone-600">Refund request: <span className="font-semibold capitalize">{refund.status}</span></p>
+            ))}
+            {!order.refundRequests?.some((refund) => refund.status === "pending" || refund.status === "processing") && (
+              <button type="button" disabled={requestingRefund} onClick={() => void requestRefund()} className={secondaryButton}>
+                {requestingRefund ? "Submitting request…" : "Request refund"}
+              </button>
+            )}
+            <p className="mt-2 text-xs text-stone-500">Refund requests are reviewed by an administrator. An approved request is refunded through Stripe.</p>
+          </div>
         )}
         {paidPayment && <p className="mt-4 text-xs text-stone-500">Receipt download is a plain-text record; PDF invoice generation is not included.</p>}
       </section>
@@ -589,8 +951,17 @@ export function AdminOrders() {
 }
 
 export function AdminOrderDetail({ orderId }: { orderId: string }) {
-  const [order, setOrder] = useState<{ amount: number; status: string; paymentStatus: string; buyer: { name: string; email: string } | null; seller: { name: string; email: string } | null; listing: { title: string; description: string; price: number } | null; payments: Payment[] } | null>(null);
+  const [order, setOrder] = useState<{
+    amount: number; status: string; paymentStatus: string;
+    buyer: { name: string; email: string } | null;
+    seller: { name: string; email: string } | null;
+    listing: { title: string; description: string; price: number } | null;
+    payments: Payment[];
+    refundRequests: Array<{ id: string; status: string; requestedAt: string; reviewedAt?: string }> ;
+  } | null>(null);
   const [error, setError] = useState("");
+  const [busyRefund, setBusyRefund] = useState("");
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -598,7 +969,24 @@ export function AdminOrderDetail({ orderId }: { orderId: string }) {
       .then((data) => { if (active) setOrder(data.order); })
       .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load order."); });
     return () => { active = false; };
-  }, [orderId]);
+  }, [orderId, refresh]);
+
+  async function decideRefund(requestId: string, decision: "approved" | "rejected") {
+    setBusyRefund(requestId);
+    setError("");
+    try {
+      await protectedApi(`/api/payments/admin/orders/${encodeURIComponent(orderId)}/refunds/${encodeURIComponent(requestId)}`, {
+        method: "PATCH", body: JSON.stringify({ decision }),
+      });
+      toast.success(decision === "approved" ? "Stripe refund confirmed." : "Refund request rejected.");
+      setRefresh((value) => value + 1);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "Refund request could not be processed.";
+      setError(message);
+      toast.error(message);
+      setRefresh((value) => value + 1);
+    } finally { setBusyRefund(""); }
+  }
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
@@ -620,7 +1008,23 @@ export function AdminOrderDetail({ orderId }: { orderId: string }) {
               <p key={item.id} className="mt-2 break-words text-sm text-stone-700">{item.transactionId} · {item.method} · {money(item.amount)} · {item.status}</p>
             )) : <p className="mt-2 text-sm text-stone-500">No payment attempts for this order.</p>}
           </section>
-          <p className="text-sm text-stone-600">Refund processing is unavailable pending clarification of the refund workflow.</p>
+          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+            <h2 className="font-bold text-stone-900">Refund requests</h2>
+            {order.refundRequests.length ? order.refundRequests.map((refund) => (
+              <div key={refund.id} className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-100 p-3">
+                <p className="text-sm text-stone-700">Requested {new Date(refund.requestedAt).toLocaleString()} · <span className="font-semibold capitalize">{refund.status}</span></p>
+                {refund.status === "pending" && (
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled={busyRefund === refund.id} onClick={() => void decideRefund(refund.id, "approved")} className={primaryButton}>
+                      {busyRefund === refund.id ? "Processing Stripe refund…" : "Approve & refund"}
+                    </button>
+                    <button type="button" disabled={busyRefund === refund.id} onClick={() => void decideRefund(refund.id, "rejected")} className={secondaryButton}>Reject request</button>
+                  </div>
+                )}
+              </div>
+            )) : <p className="mt-2 text-sm text-stone-500">No refund requests.</p>}
+            <p className="mt-3 text-xs text-stone-500">Approval calls Stripe for a full refund. Payment and order statuses change only after Stripe confirms success.</p>
+          </section>
         </div>
       )}
     </main>

@@ -46,5 +46,5 @@ export default function UserBecomeSellerPage() {
     );
   }
 
-  return <ProtectedRoute role="user"><div className="mx-auto max-w-4xl px-4 py-7 sm:px-6 lg:px-8"><ApplicationPanel /></div></ProtectedRoute>;
+  return <ProtectedRoute role={["user", "seller"]}><div className="mx-auto max-w-4xl px-4 py-7 sm:px-6 lg:px-8"><ApplicationPanel /></div></ProtectedRoute>;
 }

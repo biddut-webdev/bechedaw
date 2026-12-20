@@ -11,6 +11,7 @@ export interface PublicListing {
   description: string;
   price: number;
   sellerId?: string;
+  sellerTrust: { averageRating: number | null; reviewCount: number };
   category: { id: string; name: string };
   condition: string;
   location: string;

@@ -131,7 +131,9 @@ function DashboardShell({ identity, children }: { identity: BusinessIdentity; ch
     router.refresh();
   }
 
-  const links = navLinks[identity.role];
+  const links = identity.role === "seller" && identity.sellerStatus !== "approved"
+    ? [...navLinks.seller, { label: "Seller application", href: "/dashboard/user/become-seller" }]
+    : navLinks[identity.role];
 
   return (
     <div className="min-h-screen bg-[#fffdf9] text-stone-900 lg:flex">

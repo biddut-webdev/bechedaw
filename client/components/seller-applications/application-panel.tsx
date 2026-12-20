@@ -110,7 +110,7 @@ export function ApplicationPanel() {
     );
   }
   if (loadError) return <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">{loadError}</p>;
-  if (application) {
+  if (application && application.status !== "rejected") {
     return (
       <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
         <p className="text-xs font-extrabold uppercase tracking-widest text-emerald-800">Seller application</p>
@@ -120,7 +120,6 @@ export function ApplicationPanel() {
           Status: {application.status}
         </p>
         {application.status === "pending" && <p className="mt-3 text-sm text-stone-600">An administrator will review your application. You will see updates in your notifications.</p>}
-        {application.status === "rejected" && <p className="mt-3 text-sm text-stone-600">Resubmission rules are awaiting clarification.</p>}
         {success && <p role="status" className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">{success}</p>}
       </div>
     );
@@ -129,6 +128,7 @@ export function ApplicationPanel() {
   return (
     <div className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm sm:p-6">
       <p className="text-xs font-extrabold uppercase tracking-widest text-emerald-800">Seller application</p>
+      {application?.status === "rejected" && <p role="status" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-800">Your previous application was rejected. You may submit a new application.</p>}
       <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-stone-950 sm:text-3xl">Tell us about your business</h1>
       <p className="mt-2 max-w-2xl text-stone-600">Share your business details and a NID or business document. An administrator will review your application.</p>
       <form onSubmit={submit} noValidate className="mt-6 max-w-2xl space-y-5">
