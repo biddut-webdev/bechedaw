@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from "express";
 import { ObjectId, type Document } from "mongodb";
-import { getMongoDatabase } from "../../config/mongodb.ts";
+import { createMongoClient, getMongoDatabase } from "../../config/mongodb.ts";
 import { authenticate } from "../../middleware/authenticate.ts";
 import { authorizeRole, requireApprovedSeller } from "../../middleware/authorizeRole.ts";
 
@@ -40,6 +40,9 @@ async function orderView(order: Document) {
     seller: seller ? { id: seller._id.toString(), name: seller.name, email: seller.email, businessName: seller.businessName } : null,
     payments: payments.map((payment) => ({ id: payment._id.toString(), transactionId: payment.transactionId, amount: payment.amount, method: payment.method, status: payment.status, createdAt: payment.createdAt })),
     review: review ? { id: review._id.toString(), rating: review.rating, comment: review.comment, createdAt: review.createdAt } : null,
+    refundRequests: Array.isArray(order.refundRequests) ? order.refundRequests.map((refund: Document) => ({
+      id: refund.id, status: refund.status, requestedAt: refund.requestedAt, reviewedAt: refund.reviewedAt,
+    })) : [],
   };
 }
 
@@ -58,9 +61,19 @@ orderRoutes.post("/", ...buyerAccess, async (request, response, next) => {
       response.status(400).json({ error: "Confirm the complete shipping address." }); return;
     }
     const db = getMongoDatabase();
-    const listing = await db.collection("listings").findOne({ _id: listingId, status: "approved" });
+    const listing = await db.collection("listings").findOne({ _id: listingId });
     if (!listing || !(listing.sellerId instanceof ObjectId) || listing.sellerId.equals(request.authUser!._id)) {
       response.status(404).json({ error: "This listing is not available for purchase." }); return;
+    }
+    if (listing.status === "sold") {
+      response.status(409).json({ error: "This listing has already been sold." }); return;
+    }
+    if (listing.status !== "approved") {
+      response.status(404).json({ error: "This listing is not available for purchase." }); return;
+    }
+    const alreadySold = await db.collection("orders").findOne({ listingId, paymentStatus: "paid" }, { projection: { _id: 1 } });
+    if (alreadySold) {
+      response.status(409).json({ error: "This listing has already been sold." }); return;
     }
     const category = await db.collection("categories").findOne({ _id: listing.categoryId, isActive: true }, { projection: { _id: 1 } });
     if (!category) { response.status(404).json({ error: "This listing is not available for purchase." }); return; }
@@ -75,6 +88,50 @@ orderRoutes.post("/", ...buyerAccess, async (request, response, next) => {
     await db.collection("orders").insertOne(order);
     response.status(201).json({ order: await orderView(order) });
   } catch (error) { next(error); }
+});
+
+orderRoutes.post("/:orderId/cancel", ...buyerAccess, async (request, response, next) => {
+  const orderId = objectId(request.params.orderId);
+  if (!orderId) { response.status(404).json({ error: "Order not found." }); return; }
+  const session = createMongoClient().startSession();
+  try {
+    let updatedOrder: Document | null = null;
+    let reason: "missing" | "paid" | "not-cancellable" | "payment-pending" | undefined;
+    await session.withTransaction(async () => {
+      const db = getMongoDatabase();
+      const order = await db.collection("orders").findOne(
+        { _id: orderId, buyerId: request.authUser!._id }, { session },
+      );
+      if (!order) { reason = "missing"; return; }
+      if (order.paymentStatus === "paid" || order.paymentStatus === "refunded") { reason = "paid"; return; }
+      if (order.status !== "pending" || !["unpaid", "failed"].includes(order.paymentStatus)) {
+        reason = "not-cancellable"; return;
+      }
+      if (await db.collection("payments").findOne({ orderId, status: "pending" }, { session, projection: { _id: 1 } })) {
+        reason = "payment-pending"; return;
+      }
+      const result = await db.collection("orders").findOneAndUpdate(
+        { _id: orderId, buyerId: request.authUser!._id, status: "pending", paymentStatus: { $in: ["unpaid", "failed"] } },
+        { $set: { status: "cancelled", updatedAt: new Date() } },
+        { session, returnDocument: "after" },
+      );
+      if (!result) { reason = "not-cancellable"; return; }
+      updatedOrder = result;
+    });
+    if (!updatedOrder) {
+      const messages = {
+        missing: [404, "Order not found."],
+        paid: [409, "Paid orders must use the refund request workflow."],
+        "not-cancellable": [409, "Only unpaid pending orders can be cancelled."],
+        "payment-pending": [409, "Cancel the pending Stripe checkout attempt before cancelling this order."],
+      } as const;
+      const [status, error] = messages[reason ?? "not-cancellable"];
+      response.status(status).json({ error });
+      return;
+    }
+    response.json({ order: await orderView(updatedOrder) });
+  } catch (error) { next(error); }
+  finally { await session.endSession(); }
 });
 
 orderRoutes.get("/:orderId", ...buyerAccess, async (request, response, next) => {

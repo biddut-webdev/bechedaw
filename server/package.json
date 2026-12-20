@@ -21,7 +21,8 @@
     "dotenv": "latest",
     "express": "latest",
     "jose": "^6.3.1",
-    "mongodb": "latest"
+    "mongodb": "latest",
+    "stripe": "^23.4.0"
   },
   "devDependencies": {
     "@types/cors": "latest",

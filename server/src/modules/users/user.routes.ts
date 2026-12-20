@@ -20,6 +20,7 @@ function publicUser(user: AuthenticatedBusinessUser) {
     businessDescription: user.businessDescription ?? "",
     role: user.role,
     ...(user.sellerStatus ? { sellerStatus: user.sellerStatus } : {}),
+    ...(user.role === "seller" ? { identityVerificationStatus: user.identityVerificationStatus ?? "unverified" } : {}),
   };
 }
 

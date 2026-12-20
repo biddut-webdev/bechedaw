@@ -20,6 +20,7 @@ function adminUser(user: AuthenticatedBusinessUser) {
     profileImage: user.profileImage,
     role: user.role,
     sellerStatus: user.sellerStatus,
+    identityVerificationStatus: user.identityVerificationStatus ?? "unverified",
     isBanned: user.isBanned,
     businessName: user.businessName,
     businessDescription: user.businessDescription,
@@ -175,6 +176,12 @@ adminRoutes.get("/orders/:orderId", async (request, response, next) => {
     response.json({ order: {
       id: order._id.toString(), amount: order.amount, status: order.status, paymentStatus: order.paymentStatus,
       shippingAddress: order.shippingAddress, createdAt: order.createdAt,
+      refundRequests: Array.isArray(order.refundRequests) ? (order.refundRequests as Array<{
+        id: string; status: string; requestedAt: Date; reviewedAt?: Date; reviewedBy?: ObjectId;
+      }>).map((refund) => ({
+        id: refund.id, status: refund.status, requestedAt: refund.requestedAt,
+        reviewedAt: refund.reviewedAt, reviewedBy: refund.reviewedBy?.toString(),
+      })) : [],
       buyer: buyer ? { id: buyer._id.toString(), name: buyer.name, email: buyer.email } : null,
       seller: seller ? { id: seller._id.toString(), name: seller.name, email: seller.email } : null,
       listing: listing ? { id: listing._id.toString(), title: listing.title, description: listing.description, price: listing.price } : null,
@@ -273,32 +280,38 @@ adminRoutes.get("/sellers/:sellerId", async (request, response, next) => {
   }
 });
 
-adminRoutes.patch("/sellers/:sellerId/approve", async (request, response, next) => {
+adminRoutes.patch("/sellers/:sellerId/ban", async (request, response, next) => {
   try {
     const sellerId = validId(request.params.sellerId);
-    if (!sellerId) {
-      response.status(404).json({ error: "Seller not found." });
-      return;
+    if (!sellerId) { response.status(404).json({ error: "Seller not found." }); return; }
+    if (typeof request.body?.isBanned !== "boolean") {
+      response.status(400).json({ error: "isBanned must be a boolean." }); return;
     }
-    const collection = getMongoDatabase().collection<AuthenticatedBusinessUser>("users");
-    const seller = await collection.findOneAndUpdate(
-      { _id: sellerId, role: "seller", sellerStatus: "pending" },
-      { $set: { sellerStatus: "approved", updatedAt: new Date() } },
+    const seller = await getMongoDatabase().collection<AuthenticatedBusinessUser>("users").findOneAndUpdate(
+      { _id: sellerId, role: "seller" },
+      { $set: { isBanned: request.body.isBanned, updatedAt: new Date() } },
       { returnDocument: "after" },
     );
-    if (!seller) {
-      const existing = await collection.findOne({ _id: sellerId, role: "seller" }, { projection: { _id: 1 } });
-      if (!existing) {
-        response.status(404).json({ error: "Seller not found." });
-        return;
-      }
-      response.status(409).json({ error: "Only pending seller accounts can be approved." });
-      return;
-    }
+    if (!seller) { response.status(404).json({ error: "Seller not found." }); return; }
     response.json({ seller: adminUser(seller) });
-  } catch (error) {
-    next(error);
-  }
+  } catch (error) { next(error); }
+});
+
+adminRoutes.patch("/sellers/:sellerId/verification", async (request, response, next) => {
+  try {
+    const sellerId = validId(request.params.sellerId);
+    if (!sellerId) { response.status(404).json({ error: "Seller not found." }); return; }
+    if (request.body?.status !== "verified") {
+      response.status(400).json({ error: "status must be verified." }); return;
+    }
+    const seller = await getMongoDatabase().collection<AuthenticatedBusinessUser>("users").findOneAndUpdate(
+      { _id: sellerId, role: "seller" },
+      { $set: { identityVerificationStatus: "verified", updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+    if (!seller) { response.status(404).json({ error: "Seller not found." }); return; }
+    response.json({ seller: adminUser(seller) });
+  } catch (error) { next(error); }
 });
 
 adminRoutes.get("/seller-applications", async (request, response, next) => {
@@ -517,40 +530,56 @@ adminRoutes.delete("/reviews/:reviewId", async (request, response, next) => {
 });
 
 adminRoutes.patch("/seller-applications/:applicationId/reject", async (request, response, next) => {
+  const applicationId = validId(request.params.applicationId);
+  if (!applicationId) { response.status(404).json({ error: "Seller application not found." }); return; }
+  const session = createMongoClient().startSession();
+  let rejectedApplication: Record<string, unknown> | undefined;
   try {
-    const applicationId = validId(request.params.applicationId);
-    if (!applicationId) {
-      response.status(404).json({ error: "Seller application not found." });
-      return;
-    }
-    const collection = getMongoDatabase().collection("sellerApplications");
-    const application = await collection.findOneAndUpdate(
-      { _id: applicationId, status: "pending" },
-      { $set: { status: "rejected", reviewedBy: request.authUser!._id, reviewedAt: new Date() } },
-      { returnDocument: "after" },
-    );
-    if (!application) {
-      const existing = await collection.findOne({ _id: applicationId }, { projection: { _id: 1 } });
-      if (!existing) {
-        response.status(404).json({ error: "Seller application not found." });
-        return;
+    await session.withTransaction(async () => {
+      const db = getMongoDatabase();
+      const application = await db.collection("sellerApplications").findOne(
+        { _id: applicationId, status: "pending" }, { session },
+      );
+      if (!application) throw new Error("APPLICATION_NOT_PENDING");
+      const applicant = await db.collection<AuthenticatedBusinessUser>("users").findOne(
+        { _id: application.userId }, { session },
+      );
+      if (
+        !applicant ||
+        (applicant.role !== "user" && !(applicant.role === "seller" && ["pending", "rejected"].includes(applicant.sellerStatus ?? "")))
+      ) throw new Error("APPLICANT_NOT_ELIGIBLE");
+      if (applicant.role === "seller") {
+        const sellerUpdate = await db.collection<AuthenticatedBusinessUser>("users").updateOne(
+          { _id: applicant._id, role: "seller", sellerStatus: { $in: ["pending", "rejected"] } },
+          { $set: { sellerStatus: "rejected", updatedAt: new Date() } },
+          { session },
+        );
+        if (sellerUpdate.modifiedCount !== 1) throw new Error("APPLICANT_NOT_ELIGIBLE");
       }
-      response.status(409).json({ error: "Only pending applications can be rejected." });
+      const reviewedAt = new Date();
+      const updated = await db.collection("sellerApplications").findOneAndUpdate(
+        { _id: applicationId, status: "pending" },
+        { $set: { status: "rejected", reviewedBy: request.authUser!._id, reviewedAt } },
+        { session, returnDocument: "after" },
+      );
+      if (!updated) throw new Error("APPLICATION_NOT_PENDING");
+      rejectedApplication = {
+        id: updated._id.toString(), userId: updated.userId.toString(), businessName: updated.businessName,
+        status: updated.status, reviewedBy: updated.reviewedBy.toString(), reviewedAt: updated.reviewedAt,
+      };
+    });
+    response.json({ application: rejectedApplication });
+  } catch (error) {
+    if (error instanceof Error && error.message === "APPLICATION_NOT_PENDING") {
+      const exists = await getMongoDatabase().collection("sellerApplications").findOne({ _id: applicationId }, { projection: { _id: 1 } });
+      response.status(exists ? 409 : 404).json({ error: exists ? "Only pending applications can be rejected." : "Seller application not found." });
       return;
     }
-    response.json({
-      application: {
-        id: application._id.toString(),
-        userId: application.userId.toString(),
-        businessName: application.businessName,
-        status: application.status,
-        reviewedBy: application.reviewedBy.toString(),
-        reviewedAt: application.reviewedAt,
-      },
-    });
-  } catch (error) {
+    if (error instanceof Error && error.message === "APPLICANT_NOT_ELIGIBLE") {
+      response.status(409).json({ error: "The applicant is no longer eligible for seller review." }); return;
+    }
     next(error);
-  }
+  } finally { await session.endSession(); }
 });
 
 adminRoutes.patch("/seller-applications/:applicationId/approve", async (request, response, next) => {
@@ -571,18 +600,19 @@ adminRoutes.patch("/seller-applications/:applicationId/approve", async (request,
         { session },
       );
       if (!application) throw new Error("APPLICATION_NOT_PENDING");
-      const userResult = await db.collection<AuthenticatedBusinessUser>("users").updateOne(
-        { _id: application.userId, role: "user" },
-        { $set: { role: "seller", sellerStatus: "approved", updatedAt: new Date() } },
-        { session },
-      );
-      if (userResult.modifiedCount !== 1) throw new Error("APPLICANT_NOT_USER");
       const reviewedAt = new Date();
-      await db.collection("sellerApplications").updateOne(
+      const applicationResult = await db.collection("sellerApplications").updateOne(
         { _id: applicationId, status: "pending" },
         { $set: { status: "approved", reviewedBy: request.authUser!._id, reviewedAt } },
         { session },
       );
+      if (applicationResult.modifiedCount !== 1) throw new Error("APPLICATION_NOT_PENDING");
+      const userResult = await db.collection<AuthenticatedBusinessUser>("users").updateOne(
+        { _id: application.userId, $or: [{ role: "user" }, { role: "seller", sellerStatus: { $in: ["pending", "rejected"] } }] },
+        { $set: { role: "seller", sellerStatus: "approved", updatedAt: new Date() } },
+        { session },
+      );
+      if (userResult.modifiedCount !== 1) throw new Error("APPLICANT_NOT_USER");
       approvedApplication = {
         id: applicationId.toString(),
         userId: application.userId.toString(),

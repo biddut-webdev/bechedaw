@@ -40,10 +40,14 @@ sellerApplicationRoutes.get(
 sellerApplicationRoutes.post(
   "/",
   authenticate,
-  authorizeRole("user"),
+  authorizeRole("user", "seller"),
   async (request, response, next) => {
     let storedReference: string | undefined;
     try {
+      if (request.authUser!.role === "seller" && !["pending", "rejected"].includes(request.authUser!.sellerStatus ?? "")) {
+        response.status(403).json({ error: "Only pending or rejected seller accounts may submit an application." });
+        return;
+      }
       const body = request.body as SellerApplicationBody;
       if (typeof body?.businessName !== "string" || !body.businessName.trim() || body.businessName.trim().length > 120) {
         response.status(400).json({ error: "Business name is required and must be 120 characters or fewer." });
@@ -66,9 +70,9 @@ sellerApplicationRoutes.post(
       }
 
       const collection = getMongoDatabase().collection("sellerApplications");
-      const existing = await collection.findOne({ userId: request.authUser!._id });
-      if (existing) {
-        response.status(409).json({ error: "An application already exists. Resubmission behavior requires clarification." });
+      const latest = await collection.findOne({ userId: request.authUser!._id }, { sort: { createdAt: -1 } });
+      if (latest && latest.status !== "rejected") {
+        response.status(409).json({ error: "A pending or approved seller application already exists." });
         return;
       }
 

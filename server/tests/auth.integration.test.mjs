@@ -91,6 +91,7 @@ test("Better Auth registration, duplicate email, login, session, logout, and pro
     assert.ok(businessBuyer, "registration should create the business user");
     assert.equal(businessBuyer.role, "user", "client-supplied role must not set privileges");
     assert.equal(businessBuyer.sellerStatus, undefined);
+    assert.equal(Object.hasOwn(businessBuyer, "password"), false, "business users must not duplicate Better Auth credentials");
 
     const storedAccount = await database.collection("auth_accounts").findOne({ userId: businessBuyer._id.toHexString() });
     assert.ok(storedAccount?.password, "Better Auth should store a credential hash");

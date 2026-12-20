@@ -54,11 +54,43 @@ async function mapPublicListings(rawListings: Document[]) {
   const categoryIds = rawListings.map((listing) => listing.categoryId).filter((id) => id instanceof ObjectId);
   const categories = categoryIds.length ? await db.collection("categories").find({ _id: { $in: categoryIds }, isActive: true }).toArray() : [];
   const categoryById = new Map(categories.map((category) => [category._id.toString(), category]));
+  const sellerIds = [...new Map(rawListings
+    .filter((listing) => listing.sellerId instanceof ObjectId)
+    .map((listing) => [listing.sellerId.toString(), listing.sellerId as ObjectId])).values()];
+  const trustRows = sellerIds.length ? await db.collection("reviews").aggregate<{
+    _id: ObjectId;
+    averageRating: number;
+    reviewCount: number;
+  }>([
+    { $match: { sellerId: { $in: sellerIds }, rating: { $gte: 1, $lte: 5 } } },
+    { $lookup: { from: "orders", localField: "orderId", foreignField: "_id", as: "verifiedOrder" } },
+    { $unwind: "$verifiedOrder" },
+    {
+      $match: {
+        "verifiedOrder.status": "delivered",
+        "verifiedOrder.paymentStatus": "paid",
+        $expr: {
+          $and: [
+            { $eq: ["$reviewerId", "$verifiedOrder.buyerId"] },
+            { $eq: ["$sellerId", "$verifiedOrder.sellerId"] },
+            { $eq: ["$listingId", "$verifiedOrder.listingId"] },
+          ],
+        },
+      },
+    },
+    { $group: { _id: "$sellerId", averageRating: { $avg: "$rating" }, reviewCount: { $sum: 1 } } },
+  ]).toArray() : [];
+  const trustBySeller = new Map(trustRows.map((row) => [row._id.toString(), {
+    averageRating: row.averageRating,
+    reviewCount: row.reviewCount,
+  }]));
   return rawListings.filter((listing) => categoryById.has(listing.categoryId?.toString())).map((listing) => {
     const category = categoryById.get(listing.categoryId.toString())!;
+    const sellerId = listing.sellerId?.toString();
     return {
       id: listing._id.toString(), title: listing.title, description: listing.description, price: listing.price,
-      sellerId: listing.sellerId?.toString(),
+      sellerId,
+      sellerTrust: sellerId ? trustBySeller.get(sellerId) ?? { averageRating: null, reviewCount: 0 } : { averageRating: null, reviewCount: 0 },
       category: { id: category._id.toString(), name: category.name }, condition: listing.condition,
       location: listing.location,
       images: Array.isArray(listing.images) ? listing.images.map((image: string) => `/api/listings/images/${encodeURIComponent(image)}`) : [],
@@ -243,14 +275,17 @@ listingRoutes.patch("/:listingId", ...sellerOnly, async (request, response, next
     const collection = getMongoDatabase().collection("listings");
     const listing = await collection.findOne({ _id: listingId, sellerId: request.authUser!._id });
     if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
-    const hasConfirmedOrder = await getMongoDatabase().collection("orders").findOne({ listingId, status: "confirmed" }, { projection: { _id: 1 } });
-    if (hasConfirmedOrder) { response.status(409).json({ error: "Editing a listing with a confirmed order is blocked pending clarification of R149/A08." }); return; }
-
     const body = request.body as Record<string, unknown>;
+    const hasConfirmedOrder = await getMongoDatabase().collection("orders").findOne({ listingId, status: "confirmed" }, { projection: { _id: 1 } });
+    if (hasConfirmedOrder && ["price", "quantity", "sellerId", "status"].some((field) => Object.hasOwn(body, field))) {
+      response.status(409).json({ error: "Price, quantity, ownership, and listing status cannot be changed while a confirmed order exists." });
+      return;
+    }
     const merged: Record<string, unknown> = { ...listing, ...body, images: [] };
+    if (merged.categoryId instanceof ObjectId) merged.categoryId = merged.categoryId.toString();
     const validationError = validateListingBody(merged, false);
     if (validationError) { response.status(400).json({ error: validationError }); return; }
-    if (!Array.isArray(body.images) || body.images.some((image) => !image || typeof image !== "object" || !("contentType" in image) || !("contentBase64" in image))) {
+    if (body.images !== undefined && (!Array.isArray(body.images) || body.images.some((image) => !image || typeof image !== "object" || !("contentType" in image) || !("contentBase64" in image)))) {
       response.status(400).json({ error: "New images must include contentType and contentBase64." }); return;
     }
     const categoryId = validId(merged.categoryId)!;

@@ -45,3 +45,27 @@ export function getGeminiModel(): string {
   const model = process.env.GEMINI_MODEL?.trim();
   return model && /^[A-Za-z0-9._-]+$/.test(model) ? model : "gemini-2.5-flash";
 }
+
+export function getStripeSecretKey(): string {
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+
+  if (!secretKey) {
+    throw new Error("STRIPE_SECRET_KEY is not configured.");
+  }
+
+  if (!/^(?:sk|rk)_test_/.test(secretKey)) {
+    throw new Error("STRIPE_SECRET_KEY is not configured for Stripe Test Mode (expected sk_test_ or rk_test_).");
+  }
+
+  return secretKey;
+}
+
+export function getStripeWebhookSecret(): string {
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+
+  if (!webhookSecret) {
+    throw new Error("STRIPE_WEBHOOK_SECRET is not configured.");
+  }
+
+  return webhookSecret;
+}

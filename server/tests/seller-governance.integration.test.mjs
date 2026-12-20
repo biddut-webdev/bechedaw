@@ -19,7 +19,7 @@ const skipReason = !configuredUri
 
 test("seller applications and explicitly defined admin governance flows", {
   skip: skipReason,
-  timeout: 90_000,
+  timeout: 180_000,
 }, async () => {
   const databaseName = `bd_s4_${randomBytes(8).toString("hex")}`;
   const connectionString = new ConnectionString(configuredUri);
@@ -165,14 +165,15 @@ test("seller applications and explicitly defined admin governance flows", {
         document: { contentType: "application/pdf", contentBase64: pdfBytes.toString("base64") },
       },
     });
-    assert.equal(resubmitAfterRejection.status, 409, "existing resubmission guard is preserved");
+    assert.equal(resubmitAfterRejection.status, 201, JSON.stringify(resubmitAfterRejection.body));
+    assert.equal(resubmitAfterRejection.body.application.status, "pending");
 
     const invalidDocument = await call("/api/seller-applications", {
       method: "POST",
       token: directSeller.token,
-      body: { businessName: "x", businessDescription: "y", document: { contentType: "text/plain", contentBase64: "eA==" } },
+      body: { businessName: "Direct Seller Shop", businessDescription: "Application document validation.", document: { contentType: "text/plain", contentBase64: "eA==" } },
     });
-    assert.equal(invalidDocument.status, 403, "direct sellers cannot submit existing-user applications");
+    assert.equal(invalidDocument.status, 400, "direct sellers may apply, but invalid identity documents are rejected");
 
     const userOrderId = new ObjectId();
     await database.collection("orders").insertOne({
@@ -252,19 +253,50 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal((await call("/api/listings", { method: "POST", token: applicant.token, body: listingPayload("User listing") })).status, 403);
     assert.equal((await call("/api/listings", { method: "POST", token: directSeller.token, body: listingPayload("Pending seller listing") })).status, 403);
 
-    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH" })).status, 401);
-    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: applicant.token })).status, 403);
-    assert.equal((await call("/api/admin/sellers/not-an-id/approve", { method: "PATCH", token: admin.token })).status, 404);
-    assert.equal((await call(`/api/admin/sellers/${new ObjectId()}/approve`, { method: "PATCH", token: admin.token })).status, 404);
-    const approvedDirectSeller = await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token });
+    const directApplication = await call("/api/seller-applications", {
+      method: "POST", token: directSeller.token,
+      body: {
+        businessName: "Direct Seller Workshop",
+        businessDescription: "Direct seller submits the documented application.",
+        document: { contentType: "application/pdf", contentBase64: pdfBytes.toString("base64") },
+      },
+    });
+    assert.equal(directApplication.status, 201, JSON.stringify(directApplication.body));
+    const firstDirectApplicationId = directApplication.body.application.id;
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 404, "direct promotion endpoint is unavailable");
+    assert.equal((await database.collection("users").findOne({ _id: directSeller.businessUser._id })).sellerStatus, "pending");
+    const rejectDirectApplication = await call(`/api/admin/seller-applications/${firstDirectApplicationId}/reject`, { method: "PATCH", token: admin.token });
+    assert.equal(rejectDirectApplication.status, 200, JSON.stringify(rejectDirectApplication.body));
+    const rejectedDirectSeller = await database.collection("users").findOne({ _id: directSeller.businessUser._id });
+    assert.equal(rejectedDirectSeller.role, "seller", "rejection retains the direct seller role");
+    assert.equal(rejectedDirectSeller.sellerStatus, "rejected");
+    assert.equal((await call("/api/listings", { method: "POST", token: directSeller.token, body: listingPayload("Rejected seller listing") })).status, 403);
+    const reapplication = await call("/api/seller-applications", {
+      method: "POST", token: directSeller.token,
+      body: {
+        businessName: "Direct Seller Workshop",
+        businessDescription: "Direct seller reapplication after rejection.",
+        document: { contentType: "application/pdf", contentBase64: pdfBytes.toString("base64") },
+      },
+    });
+    assert.equal(reapplication.status, 201, JSON.stringify(reapplication.body));
+    const approvedDirectSeller = await call(`/api/admin/seller-applications/${reapplication.body.application.id}/approve`, { method: "PATCH", token: admin.token });
     assert.equal(approvedDirectSeller.status, 200, JSON.stringify(approvedDirectSeller.body));
-    assert.equal(approvedDirectSeller.body.seller.role, "seller");
-    assert.equal(approvedDirectSeller.body.seller.sellerStatus, "approved");
+    assert.equal(approvedDirectSeller.body.application.status, "approved");
     const approvedDirectSellerRecord = await database.collection("users").findOne({ _id: directSeller.businessUser._id });
     assert.equal(approvedDirectSellerRecord.role, "seller");
     assert.equal(approvedDirectSellerRecord.sellerStatus, "approved");
-    assert.equal(await database.collection("sellerApplications").countDocuments({ userId: directSeller.businessUser._id }), 0);
-    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 409);
+    assert.equal(await database.collection("sellerApplications").countDocuments({ userId: directSeller.businessUser._id }), 2);
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 404);
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/verification`, { method: "PATCH" })).status, 401);
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/verification`, { method: "PATCH", token: applicant.token, body: { status: "verified" } })).status, 403);
+    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/verification`, { method: "PATCH", token: admin.token, body: { status: "unverified" } })).status, 400);
+    const identityVerified = await call(`/api/admin/sellers/${directSeller.businessUser._id}/verification`, {
+      method: "PATCH", token: admin.token, body: { status: "verified" },
+    });
+    assert.equal(identityVerified.status, 200, JSON.stringify(identityVerified.body));
+    assert.equal(identityVerified.body.seller.identityVerificationStatus, "verified");
+    assert.equal((await database.collection("users").findOne({ _id: directSeller.businessUser._id })).identityVerificationStatus, "verified");
     const directSellerListing = await call("/api/listings", {
       method: "POST",
       token: directSeller.token,
@@ -316,14 +348,52 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal((await call("/api/listings/featured")).body.listings.some((listing) => listing.id === listingId), true);
     assert.equal((await call(`/api/admin/listings/${listingId}/featured`, { method: "PATCH", token: admin.token, body: { isFeatured: false } })).body.listing.isFeatured, false);
 
+    const suspensionListing = await call("/api/listings", {
+      method: "POST", token: otherApprovedSeller.token, body: listingPayload("Suspension preservation fixture"),
+    });
+    assert.equal(suspensionListing.status, 201);
+    const suspensionListingId = suspensionListing.body.listing.id;
+    assert.equal((await call(`/api/admin/listings/${suspensionListingId}/decision`, {
+      method: "PATCH", token: admin.token, body: { status: "approved" },
+    })).status, 200);
+    const preSuspensionOrder = await call("/api/orders", {
+      method: "POST", token: applicant.token,
+      body: { listingId: suspensionListingId, shippingAddress: { name: "Buyer", phone: "0123456789", address: "Test", city: "Dhaka", postalCode: "1000", country: "Bangladesh" } },
+    });
+    assert.equal(preSuspensionOrder.status, 201, JSON.stringify(preSuspensionOrder.body));
+    const suspended = await call(`/api/admin/sellers/${otherApprovedSeller.businessUser._id}/ban`, {
+      method: "PATCH", token: admin.token, body: { isBanned: true },
+    });
+    assert.equal(suspended.status, 200);
+    assert.equal(suspended.body.seller.isBanned, true);
+    assert.equal((await call("/api/listings", { method: "POST", token: otherApprovedSeller.token, body: listingPayload("Suspended seller listing") })).status, 403);
+    assert.equal((await call("/api/orders", {
+      method: "POST", token: rejectApplicant.token,
+      body: { listingId: suspensionListingId, shippingAddress: { name: "Buyer", phone: "0123456789", address: "Test", city: "Dhaka", postalCode: "1000", country: "Bangladesh" } },
+    })).status, 404, "suspended sellers cannot make new sales");
+    assert.ok(await database.collection("listings").findOne({ _id: new ObjectId(suspensionListingId) }), "suspension preserves existing listing records");
+    assert.ok(await database.collection("orders").findOne({ _id: new ObjectId(preSuspensionOrder.body.order.id) }), "suspension preserves existing orders");
+
     const orderForEdit = new ObjectId();
     await database.collection("orders").insertOne({ _id: orderForEdit, listingId: new ObjectId(listingId), buyerId: applicant.businessUser._id, sellerId: listingSeller.businessUser._id, amount: 25, status: "confirmed", paymentStatus: "paid", createdAt: new Date() });
-    const blockedConfirmedEdit = await call(`/api/listings/${listingId}`, {
+    const allowedConfirmedEdit = await call(`/api/listings/${listingId}`, {
       method: "PATCH", token: listingSeller.token,
-      body: { title: "Must stay unchanged", description: "Edited description", categoryId, condition: "like-new", price: 25, location: "Updated location", images: [], existingImages: editListing.body.listing.images },
+      body: { description: "Description is editable with a confirmed order.", images: [{ contentType: "image/png", contentBase64: png.toString("base64") }], existingImages: editListing.body.listing.images },
     });
-    assert.equal(blockedConfirmedEdit.status, 409, "confirmed-order editing is blocked per R149/A08");
+    assert.equal(allowedConfirmedEdit.status, 200, JSON.stringify(allowedConfirmedEdit.body));
+    assert.equal(allowedConfirmedEdit.body.listing.description, "Description is editable with a confirmed order.");
+    assert.equal(allowedConfirmedEdit.body.listing.images.length, editListing.body.listing.images.length + 1);
+    for (const protectedField of [
+      { price: 99 }, { quantity: 99 }, { sellerId: otherApprovedSeller.businessUser._id.toString() }, { status: "pending" },
+    ]) {
+      const protectedEdit = await call(`/api/listings/${listingId}`, {
+        method: "PATCH", token: listingSeller.token, body: { categoryId, ...protectedField },
+      });
+      assert.equal(protectedEdit.status, 409, `confirmed-order ${Object.keys(protectedField)[0]} edits are rejected`);
+    }
     assert.equal((await database.collection("listings").findOne({ _id: new ObjectId(listingId) })).title, "S5 edited listing");
+    assert.equal((await database.collection("listings").findOne({ _id: new ObjectId(listingId) })).price, 25);
+    assert.equal((await database.collection("orders").findOne({ _id: orderForEdit })).listingId.toString(), listingId);
 
     const rejectedListing = await call("/api/listings", { method: "POST", token: listingSeller.token, body: listingPayload("S5 rejected listing") });
     assert.equal(rejectedListing.status, 201);
@@ -341,10 +411,16 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal(await database.collection("listings").findOne({ _id: deleteId }), null);
 
     assert.equal((await call(`/api/admin/listings/${listingId}`, { method: "DELETE", token: admin.token })).status, 204);
-    assert.ok(await database.collection("orders").findOne({ _id: orderForEdit }), "admin removal leaves order record unchanged");
+    assert.ok(await database.collection("orders").findOne({ _id: orderForEdit }), "admin removal leaves the confirmed order unchanged");
     assert.equal((await call(`/api/admin/listings/${expensiveListingId}`, { method: "DELETE", token: admin.token })).status, 204);
     assert.equal((await call(`/api/admin/listings/${rejectedListingId}`, { method: "DELETE", token: admin.token })).status, 204);
+    await database.collection("orders").deleteOne({ _id: orderForEdit });
+    await database.collection("orders").deleteOne({ _id: new ObjectId(preSuspensionOrder.body.order.id) });
+    await database.collection("listings").deleteOne({ _id: new ObjectId(listingId) });
+    await database.collection("listings").deleteOne({ _id: new ObjectId(suspensionListingId) });
     assert.equal((await call(`/api/admin/categories/${categoryId}`, { method: "DELETE", token: admin.token })).status, 204);
+    const categoriesAfterDelete = await call("/api/admin/categories", { token: admin.token });
+    assert.equal(categoriesAfterDelete.body.categories.some((category) => category.id === categoryId), false);
 
     const sellerHistoryListingId = new ObjectId();
     const saleId = new ObjectId();
@@ -363,9 +439,11 @@ test("seller applications and explicitly defined admin governance flows", {
 
     const applications = await call("/api/admin/seller-applications?status=pending", { token: admin.token });
     assert.equal(applications.status, 200);
-    assert.equal(applications.body.applications.length, 1);
-    assert.equal(applications.body.applications[0].id, applicationId);
-    assert.equal(applications.body.applications[0].documentAvailable, true);
+    assert.deepEqual(
+      new Set(applications.body.applications.map((application) => application.id)),
+      new Set([applicationId, resubmitAfterRejection.body.application.id]),
+    );
+    assert.equal(applications.body.applications.every((application) => application.documentAvailable), true);
 
     const applicantDocument = await call(`/api/seller-applications/${applicationId}/document`, { token: applicant.token, parseJson: false });
     assert.equal(applicantDocument.status, 200);

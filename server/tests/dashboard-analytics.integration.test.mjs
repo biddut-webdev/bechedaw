@@ -120,7 +120,7 @@ test("dashboard analytics aggregations, date ranges, roles, and data isolation",
       { key: "o3", buyer: buyer, seller: seller1, listing: "s1Pending", amount: 200, status: "pending", paymentStatus: "unpaid", createdAt: "2026-03-01T08:00:00Z", payment: { status: "failed", amount: 200, createdAt: "2026-03-01T08:05:00Z" } },
       { key: "o4", buyer: buyer, seller: seller1, listing: "s1Sold", amount: 150, status: "delivered", paymentStatus: "paid", createdAt: "2025-12-28T08:00:00Z", payment: { status: "paid", amount: 150, createdAt: "2025-12-28T08:05:00Z" } },
       { key: "o5", buyer: buyer, seller: seller1, listing: "s1Approved", amount: 100, status: "cancelled", paymentStatus: "refunded", createdAt: "2026-02-20T08:00:00Z", payment: { status: "refunded", amount: 100, createdAt: "2026-02-20T08:05:00Z" } },
-      { key: "o6", buyer: buyer, seller: seller1, listing: "s1Approved", amount: 45, status: "shipped", paymentStatus: "paid", createdAt: "2026-03-10T08:00:00Z", payment: { status: "paid", amount: 45, createdAt: "2026-03-10T08:05:00Z" } },
+      { key: "o6", buyer: buyer, seller: seller1, listing: "s1Pending", amount: 45, status: "shipped", paymentStatus: "paid", createdAt: "2026-03-10T08:00:00Z", payment: { status: "paid", amount: 45, createdAt: "2026-03-10T08:05:00Z" } },
       { key: "o7", buyer: otherBuyer, seller: seller2, listing: "s2Approved", amount: 35, status: "delivered", paymentStatus: "paid", createdAt: "2026-02-15T08:00:00Z", payment: { status: "paid", amount: 35, createdAt: "2026-02-15T08:05:00Z" } },
       { key: "o8", buyer: otherBuyer, seller: seller2, listing: "s2Sold", amount: 40, status: "shipped", paymentStatus: "paid", createdAt: "2026-01-25T08:00:00Z", payment: { status: "paid", amount: 40, createdAt: "2026-01-25T08:05:00Z" } },
     ];
@@ -137,7 +137,7 @@ test("dashboard analytics aggregations, date ranges, roles, and data isolation",
       });
       payments.push({
         _id: new ObjectId(), orderId, transactionId: `s8-txn-${spec.key}-${randomBytes(3).toString("hex")}`,
-        amount: spec.payment.amount, method: "sslcommerz", status: spec.payment.status,
+        amount: spec.payment.amount, method: "stripe", status: spec.payment.status,
         gatewayResponse: {}, createdAt: new Date(spec.payment.createdAt),
       });
     }
@@ -160,7 +160,7 @@ test("dashboard analytics aggregations, date ranges, roles, and data isolation",
     assert.equal(buyerDashboard.status, 200, JSON.stringify(buyerDashboard.body));
     assert.deepEqual(buyerDashboard.body.stats, { totalOrders: 6, totalSpent: 355, wishlistCount: 2 });
     assert.equal(buyerDashboard.body.recentOrders.length, 5);
-    assert.equal(buyerDashboard.body.recentOrders[0].listingTitle, "S1 Approved");
+    assert.equal(buyerDashboard.body.recentOrders[0].listingTitle, "S1 Pending");
     assert.equal(buyerDashboard.body.recentOrders[0].amount, 45);
     assert.equal(buyerDashboard.body.recentOrders.some((order) => order.id === orderIds.o4.toString()), false, "recent orders are limited to 5 newest");
     assert.equal(buyerDashboard.body.recentReviews.length, 2);

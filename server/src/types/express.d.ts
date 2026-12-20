@@ -7,6 +7,7 @@ export interface AuthenticatedBusinessUser {
   profileImage: string;
   role: "admin" | "user" | "seller";
   sellerStatus?: "pending" | "approved" | "rejected";
+  identityVerificationStatus?: "unverified" | "verified";
   isBanned: boolean;
   wishlist: ObjectId[];
   createdAt: Date;
