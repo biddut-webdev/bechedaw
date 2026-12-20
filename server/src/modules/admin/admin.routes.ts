@@ -280,6 +280,50 @@ adminRoutes.get("/sellers/:sellerId", async (request, response, next) => {
   }
 });
 
+adminRoutes.patch("/sellers/:sellerId/approve", async (request, response, next) => {
+  const sellerId = validId(request.params.sellerId);
+  if (!sellerId) { response.status(404).json({ error: "Seller not found." }); return; }
+
+  const session = createMongoClient().startSession();
+  let approvedSeller: AuthenticatedBusinessUser | undefined;
+  try {
+    await session.withTransaction(async () => {
+      const db = getMongoDatabase();
+      const existing = await db.collection<AuthenticatedBusinessUser>("users").findOne(
+        { _id: sellerId, role: "seller" }, { session },
+      );
+      if (!existing) throw new Error("SELLER_NOT_FOUND");
+      if (existing.sellerStatus !== "pending") throw new Error("SELLER_NOT_PENDING");
+
+      const now = new Date();
+      const seller = await db.collection<AuthenticatedBusinessUser>("users").findOneAndUpdate(
+        { _id: sellerId, role: "seller", sellerStatus: "pending" },
+        { $set: { sellerStatus: "approved", updatedAt: now } },
+        { session, returnDocument: "after" },
+      );
+      if (!seller) throw new Error("SELLER_NOT_PENDING");
+
+      await db.collection("sellerApplications").updateMany(
+        { userId: sellerId, status: "pending" },
+        { $set: { status: "approved", reviewedBy: request.authUser!._id, reviewedAt: now } },
+        { session },
+      );
+      approvedSeller = seller;
+    });
+    response.json({ seller: adminUser(approvedSeller!) });
+  } catch (error) {
+    if (error instanceof Error && error.message === "SELLER_NOT_FOUND") {
+      response.status(404).json({ error: "Seller not found." });
+      return;
+    }
+    if (error instanceof Error && error.message === "SELLER_NOT_PENDING") {
+      response.status(409).json({ error: "Only pending seller accounts can be approved." });
+      return;
+    }
+    next(error);
+  } finally { await session.endSession(); }
+});
+
 adminRoutes.patch("/sellers/:sellerId/ban", async (request, response, next) => {
   try {
     const sellerId = validId(request.params.sellerId);

@@ -69,6 +69,7 @@ test("seller applications and explicitly defined admin governance flows", {
     const applicant = await register("s4-applicant", "S4 Applicant", "buyer");
     const admin = await register("s4-admin", "S4 Admin", "buyer");
     const directSeller = await register("s4-direct-seller", "Direct Seller", "seller");
+    const directApplicantSeller = await register("s4-direct-applicant-seller", "Direct Applicant Seller", "seller");
     const listingSeller = await register("s5-listing-seller", "S5 Listing Seller", "seller");
     const otherApprovedSeller = await register("s5-other-seller", "S5 Other Seller", "seller");
     const rejectApplicant = await register("s4-reject-applicant", "S4 Reject Applicant", "buyer");
@@ -80,6 +81,23 @@ test("seller applications and explicitly defined admin governance flows", {
       nidOrDocument: "00000000-0000-0000-0000-000000000000.pdf", status: "rejected",
       reviewedBy: admin.businessUser._id, reviewedAt: new Date(), createdAt: new Date(),
     });
+
+    const pendingSellerMe = await call("/api/users/me", { token: directSeller.token });
+    assert.equal(pendingSellerMe.status, 200);
+    assert.equal(pendingSellerMe.body.user.role, "seller");
+    assert.equal(pendingSellerMe.body.user.sellerStatus, "pending");
+    assert.equal(pendingSellerMe.body.user.identityVerificationStatus, "unverified");
+    const pendingSellerLogin = await call("/api/auth/sign-in/email", {
+      method: "POST", jar: new CookieJar(), body: { email: directSeller.email, password: "GovernanceTest123" },
+    });
+    assert.equal(pendingSellerLogin.status, 200, "pending direct sellers can log in");
+    assert.equal((await call("/api/dashboard/seller", { token: directSeller.token })).status, 403);
+    assert.equal((await call("/api/listings/seller", { token: directSeller.token })).status, 403);
+    assert.equal((await call("/api/orders/seller/sales", { token: directSeller.token })).status, 403);
+    assert.equal((await call("/api/seller/orders", { token: directSeller.token })).status, 403);
+    assert.equal((await call("/api/users/me/seller-profile", {
+      method: "PATCH", token: directSeller.token, body: { businessName: "Pending direct seller" },
+    })).status, 403);
 
     const applicationStatus = await call("/api/seller-applications/me", { token: applicant.token });
     assert.equal(applicationStatus.status, 200);
@@ -170,7 +188,7 @@ test("seller applications and explicitly defined admin governance flows", {
 
     const invalidDocument = await call("/api/seller-applications", {
       method: "POST",
-      token: directSeller.token,
+      token: directApplicantSeller.token,
       body: { businessName: "Direct Seller Shop", businessDescription: "Application document validation.", document: { contentType: "text/plain", contentBase64: "eA==" } },
     });
     assert.equal(invalidDocument.status, 400, "direct sellers may apply, but invalid identity documents are rejected");
@@ -215,7 +233,7 @@ test("seller applications and explicitly defined admin governance flows", {
       { _id: rejectedSellerId, name: "Rejected Seller Fixture", email: "rejected-s4@example.test", profileImage: "", role: "seller", sellerStatus: "rejected", isBanned: false, wishlist: [], createdAt: new Date(), updatedAt: new Date() },
     ]);
     for (const [status, expectedIds] of [
-      ["pending", [directSeller.businessUser._id, listingSeller.businessUser._id, otherApprovedSeller.businessUser._id]],
+      ["pending", [directSeller.businessUser._id, directApplicantSeller.businessUser._id, listingSeller.businessUser._id, otherApprovedSeller.businessUser._id]],
       ["approved", [approvedSellerId]],
       ["rejected", [rejectedSellerId]],
     ]) {
@@ -252,9 +270,32 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal((await call("/api/listings", { method: "POST", body: listingPayload("Unauthenticated listing") })).status, 401);
     assert.equal((await call("/api/listings", { method: "POST", token: applicant.token, body: listingPayload("User listing") })).status, 403);
     assert.equal((await call("/api/listings", { method: "POST", token: directSeller.token, body: listingPayload("Pending seller listing") })).status, 403);
+    assert.equal((await call("/api/listings/seller", { token: directSeller.token })).status, 403);
+    assert.equal((await call("/api/listings/not-a-listing/seller", { token: directSeller.token })).status, 403);
+
+    const directApprovePath = `/api/admin/sellers/${directSeller.businessUser._id}/approve`;
+    assert.equal((await call(directApprovePath, { method: "PATCH" })).status, 401);
+    assert.equal((await call(directApprovePath, { method: "PATCH", token: applicant.token })).status, 403);
+    assert.equal((await call("/api/admin/sellers/not-an-id/approve", { method: "PATCH", token: admin.token })).status, 404);
+    assert.equal((await call(`/api/admin/sellers/${new ObjectId()}/approve`, { method: "PATCH", token: admin.token })).status, 404);
+    assert.equal((await call(`/api/admin/sellers/${applicant.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 404, "existing users are not promoted directly");
+    assert.equal((await database.collection("users").findOne({ _id: applicant.businessUser._id })).role, "user");
+    const approvedDirectSeller = await call(directApprovePath, { method: "PATCH", token: admin.token });
+    assert.equal(approvedDirectSeller.status, 200, JSON.stringify(approvedDirectSeller.body));
+    assert.equal(approvedDirectSeller.body.seller.id, directSeller.businessUser._id.toString());
+    assert.equal(approvedDirectSeller.body.seller.role, "seller");
+    assert.equal(approvedDirectSeller.body.seller.sellerStatus, "approved");
+    const approvedDirectSellerRecord = await database.collection("users").findOne({ _id: directSeller.businessUser._id });
+    assert.equal(approvedDirectSellerRecord.role, "seller");
+    assert.equal(approvedDirectSellerRecord.sellerStatus, "approved");
+    assert.equal(approvedDirectSellerRecord.identityVerificationStatus, "unverified", "direct account approval does not auto-verify identity");
+    assert.equal(await database.collection("sellerApplications").countDocuments({ userId: directSeller.businessUser._id }), 0);
+    assert.equal((await call(directApprovePath, { method: "PATCH", token: admin.token })).status, 409);
+    assert.equal((await call("/api/dashboard/seller", { token: directSeller.token })).status, 200);
+    assert.equal((await call("/api/listings/seller", { token: directSeller.token })).status, 200);
 
     const directApplication = await call("/api/seller-applications", {
-      method: "POST", token: directSeller.token,
+      method: "POST", token: directApplicantSeller.token,
       body: {
         businessName: "Direct Seller Workshop",
         businessDescription: "Direct seller submits the documented application.",
@@ -263,16 +304,15 @@ test("seller applications and explicitly defined admin governance flows", {
     });
     assert.equal(directApplication.status, 201, JSON.stringify(directApplication.body));
     const firstDirectApplicationId = directApplication.body.application.id;
-    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 404, "direct promotion endpoint is unavailable");
-    assert.equal((await database.collection("users").findOne({ _id: directSeller.businessUser._id })).sellerStatus, "pending");
     const rejectDirectApplication = await call(`/api/admin/seller-applications/${firstDirectApplicationId}/reject`, { method: "PATCH", token: admin.token });
     assert.equal(rejectDirectApplication.status, 200, JSON.stringify(rejectDirectApplication.body));
-    const rejectedDirectSeller = await database.collection("users").findOne({ _id: directSeller.businessUser._id });
+    const rejectedDirectSeller = await database.collection("users").findOne({ _id: directApplicantSeller.businessUser._id });
     assert.equal(rejectedDirectSeller.role, "seller", "rejection retains the direct seller role");
     assert.equal(rejectedDirectSeller.sellerStatus, "rejected");
-    assert.equal((await call("/api/listings", { method: "POST", token: directSeller.token, body: listingPayload("Rejected seller listing") })).status, 403);
+    assert.equal((await call(`/api/admin/sellers/${directApplicantSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 409);
+    assert.equal((await call("/api/listings", { method: "POST", token: directApplicantSeller.token, body: listingPayload("Rejected seller listing") })).status, 403);
     const reapplication = await call("/api/seller-applications", {
-      method: "POST", token: directSeller.token,
+      method: "POST", token: directApplicantSeller.token,
       body: {
         businessName: "Direct Seller Workshop",
         businessDescription: "Direct seller reapplication after rejection.",
@@ -280,14 +320,33 @@ test("seller applications and explicitly defined admin governance flows", {
       },
     });
     assert.equal(reapplication.status, 201, JSON.stringify(reapplication.body));
-    const approvedDirectSeller = await call(`/api/admin/seller-applications/${reapplication.body.application.id}/approve`, { method: "PATCH", token: admin.token });
-    assert.equal(approvedDirectSeller.status, 200, JSON.stringify(approvedDirectSeller.body));
-    assert.equal(approvedDirectSeller.body.application.status, "approved");
-    const approvedDirectSellerRecord = await database.collection("users").findOne({ _id: directSeller.businessUser._id });
-    assert.equal(approvedDirectSellerRecord.role, "seller");
-    assert.equal(approvedDirectSellerRecord.sellerStatus, "approved");
-    assert.equal(await database.collection("sellerApplications").countDocuments({ userId: directSeller.businessUser._id }), 2);
-    assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 404);
+    const approvedDirectApplicationSeller = await call(`/api/admin/seller-applications/${reapplication.body.application.id}/approve`, { method: "PATCH", token: admin.token });
+    assert.equal(approvedDirectApplicationSeller.status, 200, JSON.stringify(approvedDirectApplicationSeller.body));
+    assert.equal(approvedDirectApplicationSeller.body.application.status, "approved");
+    const approvedDirectApplicationRecord = await database.collection("users").findOne({ _id: directApplicantSeller.businessUser._id });
+    assert.equal(approvedDirectApplicationRecord.role, "seller");
+    assert.equal(approvedDirectApplicationRecord.sellerStatus, "approved");
+    assert.equal(await database.collection("sellerApplications").countDocuments({ userId: directApplicantSeller.businessUser._id }), 2);
+    assert.equal((await call(`/api/admin/sellers/${directApplicantSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token })).status, 409);
+
+    const directWithApplicationSeller = await register("s4-direct-with-application", "Direct With Application", "seller");
+    const pendingApplication = await call("/api/seller-applications", {
+      method: "POST", token: directWithApplicationSeller.token,
+      body: {
+        businessName: "Direct Seller With Application",
+        businessDescription: "A pending direct seller application resolved by direct account approval.",
+        document: { contentType: "application/pdf", contentBase64: pdfBytes.toString("base64") },
+      },
+    });
+    assert.equal(pendingApplication.status, 201, JSON.stringify(pendingApplication.body));
+    const approveSellerWithApplication = await call(`/api/admin/sellers/${directWithApplicationSeller.businessUser._id}/approve`, { method: "PATCH", token: admin.token });
+    assert.equal(approveSellerWithApplication.status, 200, JSON.stringify(approveSellerWithApplication.body));
+    assert.equal(approveSellerWithApplication.body.seller.sellerStatus, "approved");
+    const resolvedApplicationRecord = await database.collection("sellerApplications").findOne({ _id: new ObjectId(pendingApplication.body.application.id) });
+    assert.equal(resolvedApplicationRecord.status, "approved", "direct seller approval resolves any pending application");
+    assert.equal(resolvedApplicationRecord.reviewedBy.toString(), admin.businessUser._id.toString());
+    assert.ok(resolvedApplicationRecord.reviewedAt instanceof Date);
+
     assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/verification`, { method: "PATCH" })).status, 401);
     assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/verification`, { method: "PATCH", token: applicant.token, body: { status: "verified" } })).status, 403);
     assert.equal((await call(`/api/admin/sellers/${directSeller.businessUser._id}/verification`, { method: "PATCH", token: admin.token, body: { status: "unverified" } })).status, 400);

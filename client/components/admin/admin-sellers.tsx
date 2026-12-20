@@ -8,8 +8,8 @@ import { protectedApi, protectedFile } from "@/lib/protected-api";
 import { toast } from "@/lib/toast";
 import { Empty, Loading, ProtectedFrame } from "./admin-users";
 
-type SellerRow = { id: string; name: string; email: string; sellerStatus?: string; isBanned: boolean; businessName?: string };
-type ApplicationRow = { id: string; user: { name: string; email: string } | null; businessName: string; businessDescription: string; status: string; createdAt: string; documentAvailable: boolean };
+type SellerRow = { id: string; name: string; email: string; sellerStatus?: string; identityVerificationStatus?: string; isBanned: boolean; businessName?: string };
+type ApplicationRow = { id: string; user: { id: string; name: string; email: string; role: string } | null; businessName: string; businessDescription: string; status: string; createdAt: string; documentAvailable: boolean };
 
 const statusTone: Record<string, string> = {
   approved: "bg-emerald-50 text-emerald-800",
@@ -72,6 +72,38 @@ export function AdminSellers() {
     } finally { setBusySeller(""); }
   }
 
+  async function toggleSellerBan(seller: SellerRow) {
+    setBusySeller(seller.id);
+    setActionError("");
+    try {
+      await protectedApi(`/api/admin/sellers/${encodeURIComponent(seller.id)}/ban`, {
+        method: "PATCH", body: JSON.stringify({ isBanned: !seller.isBanned }),
+      });
+      toast.success(seller.isBanned ? "Seller suspension removed." : "Seller suspended.");
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The seller status could not be updated.";
+      setActionError(message);
+      toast.error(message);
+    } finally { setBusySeller(""); }
+  }
+
+  async function verifySeller(sellerId: string) {
+    setBusySeller(sellerId);
+    setActionError("");
+    try {
+      await protectedApi(`/api/admin/sellers/${encodeURIComponent(sellerId)}/verification`, {
+        method: "PATCH", body: JSON.stringify({ status: "verified" }),
+      });
+      toast.success("Seller identity marked verified.");
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Seller identity could not be verified.";
+      setActionError(message);
+      toast.error(message);
+    } finally { setBusySeller(""); }
+  }
+
   async function reject(applicationId: string) {
     setBusyApplication(applicationId);
     setActionError("");
@@ -105,6 +137,9 @@ export function AdminSellers() {
   }
 
   const current = result?.key === key ? result : null;
+  const pendingApplicationUserIds = new Set(
+    (current?.applications ?? []).flatMap((application) => application.user?.id ? [application.user.id] : []),
+  );
   return (
     <ProtectedFrame title="Sellers & applications" description="Browse seller accounts and review pending seller applications.">
       <div className="mb-8 flex flex-wrap items-center gap-3">
@@ -133,18 +168,29 @@ export function AdminSellers() {
                   <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold capitalize ${statusTone[seller.sellerStatus ?? ""] ?? "bg-stone-100 text-stone-700"}`}>{seller.sellerStatus ?? "unspecified"}</span>
                 </div>
               </Link>
-              {seller.sellerStatus === "pending" && (
-                <button type="button" disabled={busySeller === seller.id} onClick={() => void approveSeller(seller.id)} className="mt-3 inline-flex items-center justify-center rounded-xl bg-emerald-800 px-3 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-60">
-                  {busySeller === seller.id ? "Approving…" : "Approve seller"}
+              <p className="mt-2 text-xs text-stone-600">Identity: {seller.identityVerificationStatus ?? "unverified"}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {seller.sellerStatus === "pending" && !pendingApplicationUserIds.has(seller.id) && (
+                  <button type="button" disabled={busySeller === seller.id} onClick={() => void approveSeller(seller.id)} className="inline-flex items-center justify-center rounded-xl bg-emerald-800 px-3 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-60">
+                    {busySeller === seller.id ? "Approving…" : "Approve seller"}
+                  </button>
+                )}
+                <button type="button" disabled={busySeller === seller.id} onClick={() => void toggleSellerBan(seller)} className="rounded-xl border border-red-200 bg-white px-3 py-2 text-sm font-bold text-red-700 transition hover:bg-red-50 disabled:opacity-50">
+                  {seller.isBanned ? "Restore seller" : "Suspend seller"}
                 </button>
-              )}
+                {seller.identityVerificationStatus !== "verified" && (
+                  <button type="button" disabled={busySeller === seller.id} onClick={() => void verifySeller(seller.id)} className="rounded-xl border border-emerald-200 bg-white px-3 py-2 text-sm font-bold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-50">
+                    Mark identity verified
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
       ) : <div className="mt-4"><Empty text="No seller accounts match this status." /></div>)}
 
       <h2 className="mt-10 text-xl font-bold text-stone-950">Pending applications</h2>
-      <p className="mt-1 text-sm text-stone-600">Approve or reject pending upgrade applications. Direct-seller rejection and resubmission rules remain pending clarification.</p>
+      <p className="mt-1 text-sm text-stone-600">Approve pending seller accounts above, or review pending seller applications below. Seller access is granted after approval, and rejected applicants may submit a new application.</p>
       {current?.applications?.length ? (
         <div className="mt-4 grid gap-4">
           {current.applications.map((application) => (
@@ -172,7 +218,7 @@ export function AdminSellers() {
       <ConfirmDialog
         open={Boolean(rejectTarget)}
         title="Reject this seller application?"
-        description={rejectTarget ? `"${rejectTarget.businessName}" will be marked rejected. The applicant will remain a user and receive a rejection notification.` : ""}
+        description={rejectTarget ? `"${rejectTarget.businessName}" will be marked rejected. The applicant keeps their existing user or seller role and may submit a new application.` : ""}
         confirmLabel="Reject application"
         tone="danger"
         busy={Boolean(rejectTarget && busyApplication === rejectTarget.id)}
@@ -212,7 +258,8 @@ export function AdminSellerDetail({ sellerId }: { sellerId: string }) {
             <h2 className="text-xl font-bold text-stone-950">{current.data.seller.businessName || current.data.seller.name}</h2>
             <p className="mt-1 break-all text-stone-600">{current.data.seller.email}</p>
             <p className="mt-2 text-sm capitalize text-stone-700">Status: {current.data.seller.sellerStatus ?? "unspecified"}</p>
-            <p className="mt-1 text-sm text-stone-700">Account: {current.data.seller.isBanned ? "Banned" : "Not banned"}</p>
+            <p className="mt-1 text-sm text-stone-700">Account: {current.data.seller.isBanned ? "Suspended" : "Active"}</p>
+            <p className="mt-1 text-sm capitalize text-stone-700">Identity: {current.data.seller.identityVerificationStatus ?? "unverified"}</p>
           </div>
           <h2 className="mt-8 text-lg font-bold text-stone-950">Listings</h2>
           {current.data.listings.length ? (
