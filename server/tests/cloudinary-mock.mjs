@@ -13,6 +13,9 @@ export function createMockCloudinary({
   let uploadAttempts = 0;
   let failUploadAt = 0;
   let uploadFailureStatus = 500;
+  let uploadFailureError = { name: "MockCloudinaryError", message: "Mock Cloudinary upload failure" };
+  let uploadFailureRequestId = null;
+  let nextUploadNetworkError = null;
   let failNextDestroy = false;
 
   function sign(parameters) {
@@ -65,12 +68,20 @@ export function createMockCloudinary({
         signatureValid: fields.signature === expectedSignature,
       };
       uploads.push(record);
+      if (nextUploadNetworkError) {
+        const error = nextUploadNetworkError;
+        nextUploadNetworkError = null;
+        throw error;
+      }
       if (fields.api_key !== apiKey || !record.signatureValid) {
         return Response.json({ error: { message: "Invalid Cloudinary signature" } }, { status: 401 });
       }
       if (failUploadAt && uploadAttempts === failUploadAt) {
         failUploadAt = 0;
-        return Response.json({ error: { message: "Mock Cloudinary upload failure" } }, { status: uploadFailureStatus });
+        return Response.json({ error: uploadFailureError }, {
+          status: uploadFailureStatus,
+          headers: uploadFailureRequestId ? { "x-request-id": uploadFailureRequestId } : undefined,
+        });
       }
       if (typeof fields.public_id !== "string" || !fields.public_id) {
         return Response.json({ error: { message: "public_id is required" } }, { status: 400 });
@@ -145,9 +156,15 @@ export function createMockCloudinary({
     restore() {
       globalThis.fetch = originalFetch;
     },
-    failUploadOnCall(callNumber, status = 500) {
+    failUploadOnCall(callNumber, options = {}) {
+      if (typeof options === "number") options = { status: options };
       failUploadAt = callNumber;
-      uploadFailureStatus = status;
+      uploadFailureStatus = options.status ?? 500;
+      uploadFailureError = options.error ?? { name: "MockCloudinaryError", message: "Mock Cloudinary upload failure" };
+      uploadFailureRequestId = options.requestId ?? null;
+    },
+    failNextUploadWith(error) {
+      nextUploadNetworkError = error;
     },
     failNextDestroyOnce() {
       failNextDestroy = true;

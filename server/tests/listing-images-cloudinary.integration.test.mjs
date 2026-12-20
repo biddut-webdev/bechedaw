@@ -114,22 +114,54 @@ test("listing images are validated, stored privately in Cloudinary, and served o
     assert.equal(cloudinary.uploads.length, 0, "invalid uploads must be rejected before calling Cloudinary");
 
     cloudinary.failUploadOnCall(1);
-    const failedUpload = await call("/api/listings", { method: "POST", token: seller.token, body: listingBody("Failed Cloudinary upload") });
+    const { result: failedUpload, entries: failedUploadLogs } = await captureConsoleErrors(() => call("/api/listings", {
+      method: "POST", token: seller.token, body: listingBody("Failed Cloudinary upload"),
+    }));
     assert.equal(failedUpload.status, 502, JSON.stringify(failedUpload.body));
     assert.match(failedUpload.body.error, /could not be uploaded/i);
     assert.equal(JSON.stringify(failedUpload.body).includes(cloudinary.apiSecret), false, "upstream errors must not leak credentials");
     assert.equal(cloudinary.uploads.length, 1);
     assert.equal(cloudinary.uploads[0].signatureValid, true);
     assert.equal(cloudinary.uploads[0].type, "private");
+    assert.equal(failedUploadLogs.length, 1, "failed uploads emit one structured server-side log");
+    const failedUploadLogText = failedUploadLogs[0];
+    for (const sensitive of [cloudinary.apiKey, cloudinary.apiSecret, "signature", png.toString("base64"), "res.cloudinary.com"]) {
+      assert.equal(failedUploadLogText.includes(sensitive), false, `upload failure log must not include ${sensitive}`);
+    }
+    const failedUploadLog = JSON.parse(failedUploadLogText);
+    assert.equal(failedUploadLog.event, "cloudinary_listing_image_upload_failed");
+    assert.equal(failedUploadLog.operation, "upload");
+    assert.equal(failedUploadLog.errorName, "MockCloudinaryError");
+    assert.equal(failedUploadLog.httpStatus, 500);
+    assert.equal(failedUploadLog.cloudinaryErrorMessage, "Mock Cloudinary upload failure");
+    assert.deepEqual(failedUploadLog.request, {
+      method: "POST",
+      endpoint: "image/upload",
+      cloudName: cloudinary.cloudName,
+      publicId: cloudinary.uploads[0].publicId,
+      resourceType: "image",
+      deliveryType: "private",
+      format: "png",
+      contentType: "image/png",
+      bytes: png.length,
+    });
+    assert.ok(Number.isInteger(failedUploadLog.durationMs) && failedUploadLog.durationMs >= 0);
     assert.equal(await database.collection("listings").countDocuments({ title: "Failed Cloudinary upload" }), 0);
 
-    cloudinary.failUploadOnCall(cloudinary.uploads.length + 2);
-    const failedSecondImage = await call("/api/listings", {
+    cloudinary.failUploadOnCall(cloudinary.uploads.length + 2, { status: 503, error: { name: "ServiceUnavailable", message: "Mock Cloudinary second image failure" } });
+    const { result: failedSecondImage, entries: failedSecondImageLogs } = await captureConsoleErrors(() => call("/api/listings", {
       method: "POST",
       token: seller.token,
       body: listingBody("Partially uploaded listing", [uploadedImage("image/png", png), uploadedImage("image/webp", webp)]),
-    });
+    }));
     assert.equal(failedSecondImage.status, 502, JSON.stringify(failedSecondImage.body));
+    assert.equal(failedSecondImageLogs.length, 1, "a failed second image logs only that failed upload");
+    const failedSecondImageLog = JSON.parse(failedSecondImageLogs[0]);
+    assert.equal(failedSecondImageLog.errorName, "ServiceUnavailable");
+    assert.equal(failedSecondImageLog.httpStatus, 503);
+    assert.equal(failedSecondImageLog.cloudinaryErrorMessage, "Mock Cloudinary second image failure");
+    assert.equal(failedSecondImageLog.request.contentType, "image/webp");
+    assert.equal(failedSecondImageLog.request.bytes, webp.length);
     assert.equal(cloudinary.uploads.length, 3);
     const firstPartialPublicId = cloudinary.uploads[1].publicId;
     assert.equal(cloudinary.assets.has(firstPartialPublicId), false, "previously uploaded images are removed when a later upload fails");
@@ -314,6 +346,17 @@ test("listing images are validated, stored privately in Cloudinary, and served o
     };
   }
 });
+
+async function captureConsoleErrors(callback) {
+  const entries = [];
+  const originalConsoleError = console.error;
+  console.error = (...args) => { entries.push(args.map(String).join(" ")); };
+  try {
+    return { result: await callback(), entries };
+  } finally {
+    console.error = originalConsoleError;
+  }
+}
 
 class CookieJar {
   #cookies = new Map();

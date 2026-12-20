@@ -61,6 +61,81 @@ function cloudinaryUrl(configValue: CloudinaryConfig, path: string): string {
   return `${cloudinaryApiBase}/v1_1/${encodeURIComponent(configValue.cloudName)}/${path}`;
 }
 
+function extractCloudinaryError(payload: unknown): { name?: string; message?: string } {
+  if (!payload || typeof payload !== "object") return {};
+  const rawError = (payload as Record<string, unknown>).error;
+  if (typeof rawError === "string") return { message: rawError };
+  if (!rawError || typeof rawError !== "object") return {};
+  const error = rawError as Record<string, unknown>;
+  return {
+    name: typeof error.name === "string" ? error.name : undefined,
+    message: typeof error.message === "string" ? error.message : undefined,
+  };
+}
+
+function sanitizeLogText(value: unknown, secrets: string[], maxLength: number): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  let text = value;
+  for (const secret of secrets) {
+    if (!secret) continue;
+    for (const variant of new Set([secret, encodeURIComponent(secret)])) {
+      text = text.split(variant).join("[REDACTED]");
+    }
+  }
+  text = text
+    .replace(/data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+/gi, "[REDACTED_IMAGE]")
+    .replace(/cloudinary:\/\/[^\s"'<>]+/gi, "[REDACTED_URL]")
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[REDACTED_URL]")
+    .replace(/\b(api_key|api_secret|secret|password|signature|token|authorization)\s*[:=]\s*[^&\s"',;]+/gi, (_match, key: string) => `${key}=[REDACTED]`)
+    .replace(/\b[0-9a-f]{40}\b/gi, "[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return null;
+  return text.length > maxLength ? `${text.slice(0, maxLength)}...` : text;
+}
+
+function logUploadFailure(
+  configValue: CloudinaryConfig,
+  image: { bytes: Buffer; contentType: string; extension: string },
+  publicId: string,
+  details: {
+    errorName: string;
+    httpStatus: number | null;
+    cloudinaryErrorMessage: string | null;
+    durationMs: number;
+    requestId?: string | null;
+  },
+): void {
+  const secrets = [configValue.apiKey, configValue.apiSecret];
+  const requestId = sanitizeLogText(details.requestId, secrets, 120);
+  const entry = {
+    event: "cloudinary_listing_image_upload_failed",
+    provider: "cloudinary",
+    operation: "upload",
+    request: {
+      method: "POST",
+      endpoint: "image/upload",
+      cloudName: configValue.cloudName,
+      publicId,
+      resourceType: "image",
+      deliveryType: "private",
+      format: image.extension.slice(1),
+      contentType: image.contentType,
+      bytes: image.bytes.length,
+    },
+    errorName: sanitizeLogText(details.errorName, secrets, 120) ?? "UnknownError",
+    httpStatus: details.httpStatus,
+    cloudinaryErrorMessage: sanitizeLogText(details.cloudinaryErrorMessage, secrets, 500),
+    durationMs: details.durationMs,
+    ...(requestId ? { requestId } : {}),
+  };
+  try {
+    console.error(JSON.stringify(entry));
+  } catch {
+    // Logging must never change the API response.
+  }
+}
+
 async function uploadImage(
   image: { bytes: Buffer; contentType: string; extension: string },
   reference: string,
@@ -81,6 +156,7 @@ async function uploadImage(
   form.append("api_key", configValue.apiKey);
   form.append("signature", sign(parameters, configValue.apiSecret));
 
+  const startedAt = Date.now();
   let response: Response;
   try {
     response = await globalThis.fetch(cloudinaryUrl(configValue, "image/upload"), {
@@ -88,14 +164,45 @@ async function uploadImage(
       body: form,
       signal: AbortSignal.timeout(requestTimeoutMs),
     });
+  } catch (error) {
+    logUploadFailure(configValue, image, publicId, {
+      errorName: error instanceof Error ? error.name : typeof error === "object" && error && "name" in error ? String(error.name) : "UnknownError",
+      httpStatus: null,
+      cloudinaryErrorMessage: error instanceof Error ? error.message : null,
+      durationMs: Date.now() - startedAt,
+    });
+    throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
+  }
+
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
   } catch {
-    throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
+    payload = null;
   }
+  const requestId = response.headers.get("x-request-id") ?? response.headers.get("x-cloudinary-request-id");
+
   if (!response.ok) {
+    const cloudinaryError = extractCloudinaryError(payload);
+    logUploadFailure(configValue, image, publicId, {
+      errorName: cloudinaryError.name ?? "CloudinaryHttpError",
+      httpStatus: response.status,
+      cloudinaryErrorMessage: cloudinaryError.message ?? response.statusText ?? null,
+      durationMs: Date.now() - startedAt,
+      requestId,
+    });
     throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
   }
-  const result = await response.json().catch(() => null) as Record<string, unknown> | null;
-  if (result && typeof result === "object" && "error" in result) {
+
+  if (payload && typeof payload === "object" && "error" in payload) {
+    const cloudinaryError = extractCloudinaryError(payload);
+    logUploadFailure(configValue, image, publicId, {
+      errorName: cloudinaryError.name ?? "CloudinaryApiError",
+      httpStatus: response.status,
+      cloudinaryErrorMessage: cloudinaryError.message ?? null,
+      durationMs: Date.now() - startedAt,
+      requestId,
+    });
     throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
   }
 }
