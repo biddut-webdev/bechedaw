@@ -3,6 +3,7 @@ import { ObjectId, type Sort } from "mongodb";
 import { getMongoDatabase, createMongoClient } from "../../config/mongodb.ts";
 import { authenticate } from "../../middleware/authenticate.ts";
 import { authorizeRole } from "../../middleware/authorizeRole.ts";
+import { removeListingImages } from "../listings/imageStorage.ts";
 import type { AuthenticatedBusinessUser } from "../../types/express.ts";
 
 export const adminRoutes = Router();
@@ -529,8 +530,14 @@ adminRoutes.delete("/listings/:listingId", async (request, response, next) => {
   try {
     const listingId = validId(request.params.listingId);
     if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
-    const result = await getMongoDatabase().collection("listings").deleteOne({ _id: listingId });
+    const collection = getMongoDatabase().collection("listings");
+    const listing = await collection.findOne({ _id: listingId }, { projection: { images: 1 } });
+    if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
+    const result = await collection.deleteOne({ _id: listingId });
     if (!result.deletedCount) { response.status(404).json({ error: "Listing not found." }); return; }
+    if (Array.isArray(listing.images) && listing.images.length) {
+      await removeListingImages(listing.images as string[]).catch(() => undefined);
+    }
     response.status(204).end();
   } catch (error) { next(error); }
 });

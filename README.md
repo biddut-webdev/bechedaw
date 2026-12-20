@@ -1,16 +1,22 @@
 # Bechedaw.com
 
-Bechedaw.com is a full-stack community marketplace for buying and selling pre-owned goods in Bangladesh. It includes a Next.js App Router client, an Express + MongoDB API, role-based dashboards for buyers, sellers, and admins, a grounded Gemini shopping assistant, and SSLCommerz checkout.
+Bechedaw.com is a full-stack community marketplace for buying and selling pre-owned goods in Bangladesh. It includes a Next.js App Router client, an Express + MongoDB API, role-based dashboards for buyers, sellers, and admins, a grounded Gemini shopping assistant, and Stripe Checkout payments with verified webhooks.
 
 ## Live URL and submission credentials
 
-- **Live URL:** Not yet deployed — supply the deployed client URL before submission.
-- **Server repository:** Local Git repository only; no remote URL configured yet.
-- **Client repository:** Optional; not published separately.
+- **Live URL:** https://bechedaw-eight.vercel.app/
+- **Server repository:** [https://github.com/biddut-webdev/bechedaw](https://github.com/biddut-webdev/bechedaw) (full-stack repository; server code is under `/server`)
+- **Client repository:** `[PLACEHOLDER — optional; insert client GitHub repository URL if published separately]`
 
 ### Test credentials
 
-No account credentials are committed to this repository and no seed accounts are bundled. Create accounts through registration for testing and supply the Admin email/password, live URL, and repository URLs privately with the submission. Never commit real `.env` files, passwords, or API keys.
+Use the existing Admin, Buyer, and approved Seller test accounts for submission review. Their account emails and passwords are supplied privately with the submission and are intentionally not stored in this repository. Never commit real passwords or API keys:
+
+| Role | Account | Password |
+| --- | --- | --- |
+| Admin | Existing Admin test account — `[PLACEHOLDER — email supplied privately]` | `[PLACEHOLDER — supplied privately]` |
+| User (Buyer) | Existing Buyer test account — `[PLACEHOLDER — email supplied privately]` | `[PLACEHOLDER — supplied privately]` |
+| Seller (Approved) | Existing approved Seller test account — `[PLACEHOLDER — email supplied privately]` | `[PLACEHOLDER — supplied privately]` |
 
 ## Key features
 
@@ -20,16 +26,16 @@ No account credentials are committed to this repository and no seed accounts are
 - Seller dashboard: overview, listing management with image uploads, sales, purchases, profile, and shipment updates.
 - Admin dashboard: overview, user/seller management, listing moderation and featured flags, category management, order/transaction views, review moderation, and seller-application review.
 - Server-side search, category/price/condition/location filters, sorting, and pagination over MongoDB.
-- Purchase and payment flow with server-derived order amounts, SSLCommerz checkout, server-side validation callbacks, payment history, and text receipts.
+- Purchase and payment flow with server-derived order amounts, non-positive amount rejection, Stripe's native minimum-charge errors, atomic listing-`sold` transitions (preventing duplicate purchases), Stripe Checkout sessions with idempotency keys, signature-verified Stripe webhooks, safe cancel-and-retry session expiration, server-side Checkout Session reconciliation when webhooks are delayed, payment history, and text receipts. The browser return URL never marks an order paid without backend verification.
 - Review eligibility/uniqueness rules and admin moderation.
 - Grounded AI assistant backed by Gemini (backend-only key) with public-catalog recommendations.
 - Shared feedback primitives: skeletons/spinners, toasts, confirmation dialogs, empty/error/retry states, notification bell, and responsive dashboard layout.
 
 ## Tech stack and npm packages
 
-**Client (`client/package.json`):** `next`, `react`, `react-dom`, `better-auth`, `motion`; dev tools `typescript`, `tailwindcss`, `@tailwindcss/postcss`, `postcss`, `eslint`, `eslint-config-next`, `@types/node`, `@types/react`, `@types/react-dom`.
+**Client (`client/package.json`):** `next`, `react`, `react-dom`, `better-auth`, `motion`; dev tools `daisyui`, `typescript`, `tailwindcss`, `@tailwindcss/postcss`, `postcss`, `eslint`, `eslint-config-next`, `@types/node`, `@types/react`, `@types/react-dom`.
 
-**Server (`server/package.json`):** `express`, `mongodb`, `better-auth`, `@better-auth/mongo-adapter`, `cors`, `dotenv`, `jose`; dev tools `typescript`, `eslint`, `typescript-eslint`, `@types/node`, `@types/express`, `@types/cors`.
+**Server (`server/package.json`):** `express`, `mongodb`, `better-auth`, `@better-auth/mongo-adapter`, `cors`, `dotenv`, `jose`, `stripe`; dev tools `typescript`, `eslint`, `typescript-eslint`, `@types/node`, `@types/express`, `@types/cors`.
 
 ## Local setup
 
@@ -66,21 +72,24 @@ npm --prefix server start
 **Server (`server/.env` or deployment environment)**
 
 - `PORT` — API port (default `4000`).
-- `CLIENT_ORIGIN` — allowed frontend origin; used by CORS, BetterAuth trusted origins, and payment redirects.
+- `CLIENT_ORIGIN` — allowed frontend origin; used by CORS, BetterAuth trusted origins, and Stripe Checkout success/cancel return URLs.
 - `MONGODB_URI` — MongoDB connection URI.
 - `BETTER_AUTH_URL` — API public origin, no path/query/fragment.
 - `BETTER_AUTH_SECRET` — random secret of at least 32 characters.
-- `API_PUBLIC_URL` — public API origin used for SSLCommerz callback URLs.
-- `LISTING_IMAGE_DIR`, `SELLER_DOCUMENT_DIR` — persistent storage directories for listing images and private seller documents.
-- `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_LIVE` — SSLCommerz credentials and sandbox/live switch (`true` for live).
+- `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` — server-side Cloudinary credentials for private listing image storage. `CLOUDINARY_URL` (`cloudinary://<api_key>:<api_secret>@<cloud_name>`) is accepted as an alternative.
+- `SELLER_DOCUMENT_DIR` — persistent storage directory for private seller application documents.
+- `STRIPE_SECRET_KEY` — Stripe **Test Mode** secret API key (`sk_test_...` or `rk_test_...`) used to create Checkout Sessions server-side. Live keys are rejected.
+- `STRIPE_WEBHOOK_SECRET` — signing secret (`whsec_...`) for the Stripe webhook endpoint, used to verify raw webhook payloads.
 - `GEMINI_API_KEY`, `GEMINI_MODEL` — backend-only Gemini configuration (`gemini-2.5-flash` by default).
 
 Production notes:
 
 - Set `NODE_ENV=production`; BetterAuth then uses secure cross-site cookies, so serve the client and API over HTTPS and set `CLIENT_ORIGIN` and `BETTER_AUTH_URL` to the deployed origins.
-- Mount persistent volumes for `LISTING_IMAGE_DIR` and `SELLER_DOCUMENT_DIR`; local disk in ephemeral hosts will lose uploads on redeploy.
-- Keep `GEMINI_API_KEY`, MongoDB credentials, BetterAuth secret, and SSLCommerz credentials server-side only. Never prefix them with `NEXT_PUBLIC_`.
-- SSLCommerz success/fail/cancel/IPN callbacks target `API_PUBLIC_URL`; verify the live store credentials and public callback reachability before enabling `SSLCOMMERZ_IS_LIVE=true`.
+- Listing images are uploaded server-side to Cloudinary as private assets, and MongoDB stores only the generated image references in `listings.images`; public image requests are served by the backend only when an approved listing references them. Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` (or `CLOUDINARY_URL`) in the server environment; this works on ephemeral/serverless hosts such as Vercel without local image writes.
+- Mount a persistent volume for `SELLER_DOCUMENT_DIR`; local disk in ephemeral hosts will lose seller documents on redeploy.
+- Keep `GEMINI_API_KEY`, MongoDB credentials, BetterAuth secret, Stripe keys/webhook secret, and Cloudinary credentials server-side only. Never prefix them with `NEXT_PUBLIC_`.
+- Configure Stripe to send webhooks to `POST /api/payments/webhook` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and `checkout.session.expired`, and set the endpoint's signing secret as `STRIPE_WEBHOOK_SECRET`. For local Test Mode testing, run `stripe listen --forward-to http://localhost:4000/api/payments/webhook` and copy the printed `whsec_...` secret into `server/.env`. The raw request body is verified before any payment or order state changes.
+- Stripe Checkout success returns the buyer to the order page with `?payment=verification-pending`; cancellation returns with `?payment=cancel`. Both are display notices only: payment status is updated solely after backend verification via webhook or `POST /api/payments/orders/:orderId/reconcile`, and cancelled attempts can be expired safely via `POST /api/payments/orders/:orderId/cancel` for immediate retry.
 - The client and server are independently deployable. Configure client rewrites/redirects or hosting fallback so every App Router route directly loads/refreshes correctly.
 
 ## Verification
@@ -95,4 +104,4 @@ npm run build:server
 npm --prefix server run test:auth
 ```
 
-`npm --prefix server run test:auth` builds the server and runs the integration/authorization tests against isolated MongoDB databases using `server/.env` (`MONGODB_URI`, `BETTER_AUTH_SECRET`). Payment tests use a local mock gateway; live SSLCommerz and live Gemini calls require real credentials and are not part of automated tests.
+`npm --prefix server run test:auth` builds the server and runs the integration/authorization tests against isolated MongoDB databases using `server/.env` (`MONGODB_URI`, `BETTER_AUTH_SECRET`). Payment tests mock Stripe Checkout API responses and send signed Stripe webhook payloads, and listing image tests mock signed Cloudinary upload/download/destroy requests, so they require no live Stripe or Cloudinary credentials. Live Stripe checkout/webhook calls, live Cloudinary storage calls, and live Gemini calls require real credentials and are not part of automated tests.

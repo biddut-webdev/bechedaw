@@ -69,3 +69,41 @@ export function getStripeWebhookSecret(): string {
 
   return webhookSecret;
 }
+
+export interface CloudinaryConfig {
+  cloudName: string;
+  apiKey: string;
+  apiSecret: string;
+}
+
+export function getCloudinaryConfig(): CloudinaryConfig {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+  const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+  if (cloudName && apiKey && apiSecret) {
+    if (!/^[A-Za-z0-9_-]+$/.test(cloudName)) {
+      throw new Error("CLOUDINARY_CLOUD_NAME is invalid.");
+    }
+    return { cloudName, apiKey, apiSecret };
+  }
+
+  const cloudinaryUrl = process.env.CLOUDINARY_URL?.trim();
+  if (cloudinaryUrl) {
+    let url: URL;
+    try { url = new URL(cloudinaryUrl); } catch {
+      throw new Error("CLOUDINARY_URL is invalid.");
+    }
+    if (url.protocol !== "cloudinary:" || (url.pathname && url.pathname !== "/")) {
+      throw new Error("CLOUDINARY_URL is invalid.");
+    }
+    const urlCloudName = url.hostname;
+    const urlApiKey = decodeURIComponent(url.username);
+    const urlApiSecret = decodeURIComponent(url.password);
+    if (!/^[A-Za-z0-9_-]+$/.test(urlCloudName) || !urlApiKey || !urlApiSecret) {
+      throw new Error("CLOUDINARY_URL is invalid.");
+    }
+    return { cloudName: urlCloudName, apiKey: urlApiKey, apiSecret: urlApiSecret };
+  }
+
+  throw new Error("CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET are not configured.");
+}

@@ -1,50 +1,189 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { getCloudinaryConfig, type CloudinaryConfig } from "../../config/env.ts";
 
-const directoryDefault = fileURLToPath(new URL("../../../private-listing-images/", import.meta.url));
 const imageTypes = new Map([["image/jpeg", ".jpg"], ["image/png", ".png"], ["image/webp", ".webp"]]);
+const cloudinaryApiBase = "https://api.cloudinary.com";
+const listingImageFolder = "bechedaw/listing-images";
+const requestTimeoutMs = 15_000;
 
 export interface UploadedImage { contentType: string; contentBase64: string }
 
-export async function storeListingImages(images: UploadedImage[]): Promise<string[]> {
-  const written: string[] = [];
+export class ListingImageStorageError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ListingImageStorageError";
+  }
+}
+
+function decodeImage(image: UploadedImage): { bytes: Buffer; contentType: string; extension: string } {
+  const extension = imageTypes.get(image?.contentType);
+  if (!extension || typeof image?.contentBase64 !== "string") {
+    throw new ListingImageStorageError("Images must be JPEG, PNG, or WebP files.", 400);
+  }
+  const encoded = image.contentBase64.replace(/^data:[^,]+;base64,/, "");
+  const bytes = Buffer.from(encoded, "base64");
+  if (!bytes.length || bytes.toString("base64") !== encoded.replace(/\s/g, "")) {
+    throw new ListingImageStorageError("An uploaded image is invalid.", 400);
+  }
+  const valid = image.contentType === "image/jpeg"
+    ? bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
+    : image.contentType === "image/png"
+      ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+      : bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP";
+  if (!valid) throw new ListingImageStorageError("An uploaded image does not match its file type.", 400);
+  return { bytes, contentType: image.contentType, extension };
+}
+
+function parseReference(reference: string): { publicId: string; format: string } | undefined {
+  const match = typeof reference === "string" ? reference.match(/^([0-9a-f-]{36})\.(jpg|png|webp)$/) : null;
+  if (!match) return undefined;
+  return { publicId: `${listingImageFolder}/${match[1]}`, format: match[2] };
+}
+
+function config(): CloudinaryConfig {
   try {
-    const directory = resolve(process.env.LISTING_IMAGE_DIR ?? directoryDefault);
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    for (const image of images) {
-      const extension = imageTypes.get(image.contentType);
-      if (!extension || typeof image.contentBase64 !== "string") throw new Error("Images must be JPEG, PNG, or WebP files.");
-      const encoded = image.contentBase64.replace(/^data:[^,]+;base64,/, "");
-      const bytes = Buffer.from(encoded, "base64");
-      if (!bytes.length || bytes.toString("base64") !== encoded.replace(/\s/g, "")) throw new Error("An uploaded image is invalid.");
-      const valid = image.contentType === "image/jpeg"
-        ? bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
-        : image.contentType === "image/png"
-          ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-          : bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP";
-      if (!valid) throw new Error("An uploaded image does not match its file type.");
-      const reference = `${randomUUID()}${extension}`;
-      await writeFile(join(directory, reference), bytes, { flag: "wx", mode: 0o600 });
-      written.push(reference);
+    return getCloudinaryConfig();
+  } catch {
+    throw new ListingImageStorageError("Listing image storage is not configured.", 503);
+  }
+}
+
+function sign(parameters: Record<string, string>, apiSecret: string): string {
+  const payload = Object.entries(parameters)
+    .filter(([, value]) => value !== null && value !== undefined && value !== "")
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${value}`.replace(/&/g, "%26"))
+    .join("&");
+  return createHash("sha1").update(payload + apiSecret).digest("hex");
+}
+
+function cloudinaryUrl(configValue: CloudinaryConfig, path: string): string {
+  return `${cloudinaryApiBase}/v1_1/${encodeURIComponent(configValue.cloudName)}/${path}`;
+}
+
+async function uploadImage(
+  image: { bytes: Buffer; contentType: string; extension: string },
+  reference: string,
+  publicId: string,
+  configValue: CloudinaryConfig,
+): Promise<void> {
+  const parameters = {
+    public_id: publicId,
+    timestamp: Math.floor(Date.now() / 1000).toString(),
+    type: "private",
+    unique_filename: "false",
+    use_filename: "false",
+    overwrite: "false",
+  };
+  const form = new FormData();
+  form.append("file", new Blob([Uint8Array.from(image.bytes)], { type: image.contentType }), reference);
+  for (const [key, value] of Object.entries(parameters)) form.append(key, value);
+  form.append("api_key", configValue.apiKey);
+  form.append("signature", sign(parameters, configValue.apiSecret));
+
+  let response: Response;
+  try {
+    response = await globalThis.fetch(cloudinaryUrl(configValue, "image/upload"), {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+  } catch {
+    throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
+  }
+  if (!response.ok) {
+    throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
+  }
+  const result = await response.json().catch(() => null) as Record<string, unknown> | null;
+  if (result && typeof result === "object" && "error" in result) {
+    throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
+  }
+}
+
+async function destroyImage(publicId: string, configValue: CloudinaryConfig): Promise<void> {
+  const parameters = {
+    public_id: publicId,
+    timestamp: Math.floor(Date.now() / 1000).toString(),
+    type: "private",
+  };
+  const form = new FormData();
+  for (const [key, value] of Object.entries(parameters)) form.append(key, value);
+  form.append("api_key", configValue.apiKey);
+  form.append("signature", sign(parameters, configValue.apiSecret));
+
+  let response: Response;
+  try {
+    response = await globalThis.fetch(cloudinaryUrl(configValue, "image/destroy"), {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+  } catch {
+    throw new ListingImageStorageError("Listing image could not be removed.", 502);
+  }
+  if (!response.ok) {
+    throw new ListingImageStorageError("Listing image could not be removed.", 502);
+  }
+}
+
+export async function storeListingImages(images: UploadedImage[]): Promise<string[]> {
+  const decodedImages = images.map(decodeImage);
+  if (!decodedImages.length) return [];
+  const configValue = config();
+  const stored: string[] = [];
+  try {
+    for (const image of decodedImages) {
+      const reference = `${randomUUID()}${image.extension}`;
+      const publicId = `${listingImageFolder}/${reference.slice(0, -image.extension.length)}`;
+      await uploadImage(image, reference, publicId, configValue);
+      stored.push(reference);
     }
-    return written;
+    return stored;
   } catch (error) {
-    await removeListingImages(written);
+    if (stored.length) await removeListingImages(stored).catch(() => undefined);
     throw error;
   }
 }
 
 export async function readListingImage(reference: string): Promise<Buffer> {
-  if (typeof reference !== "string" || !/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(reference)) throw new Error("Image not found.");
-  return readFile(join(resolve(process.env.LISTING_IMAGE_DIR ?? directoryDefault), reference));
+  const parsed = parseReference(reference);
+  if (!parsed) throw new ListingImageStorageError("Image not found.", 404);
+  const configValue = config();
+  const parameters = {
+    timestamp: Math.floor(Date.now() / 1000).toString(),
+    public_id: parsed.publicId,
+    format: parsed.format,
+    type: "private",
+  };
+  const query = new URLSearchParams({
+    ...parameters,
+    api_key: configValue.apiKey,
+    signature: sign(parameters, configValue.apiSecret),
+  });
+  let response: Response;
+  try {
+    response = await globalThis.fetch(`${cloudinaryUrl(configValue, "image/download")}?${query.toString()}`, {
+      method: "GET",
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+  } catch {
+    throw new ListingImageStorageError("Listing image could not be loaded.", 502);
+  }
+  if (response.status === 404) throw new ListingImageStorageError("Image not found.", 404);
+  if (!response.ok) throw new ListingImageStorageError("Listing image could not be loaded.", 502);
+  return Buffer.from(await response.arrayBuffer());
 }
 
 export async function removeListingImages(references: string[]): Promise<void> {
-  const directory = resolve(process.env.LISTING_IMAGE_DIR ?? directoryDefault);
-  await Promise.all(references.filter((reference) => /^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(reference))
-    .map((reference) => rm(join(directory, reference), { force: true })));
+  const publicIds = references
+    .map(parseReference)
+    .filter((parsed): parsed is { publicId: string; format: string } => Boolean(parsed))
+    .map((parsed) => parsed.publicId);
+  if (!publicIds.length) return;
+  const configValue = config();
+  const results = await Promise.allSettled(publicIds.map((publicId) => destroyImage(publicId, configValue)));
+  const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (failure) throw failure.reason;
 }
 
 export function listingImageType(reference: string): string {

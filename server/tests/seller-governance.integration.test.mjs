@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { MongoClient, ObjectId } from "mongodb";
 import { ConnectionString } from "mongodb-connection-string-url";
 import test from "node:test";
+import { createMockCloudinary } from "./cloudinary-mock.mjs";
 
 const configuredUri = process.env.MONGODB_URI;
 const configuredSecret = process.env.BETTER_AUTH_SECRET;
@@ -26,6 +27,7 @@ test("seller applications and explicitly defined admin governance flows", {
   connectionString.pathname = `/${databaseName}`;
   const isolatedUri = connectionString.toString();
   const documentDirectory = await mkdtemp(join(tmpdir(), "bechedaw-seller-docs-"));
+  const cloudinary = createMockCloudinary();
   const mongo = new MongoClient(isolatedUri);
   let server;
   let closeMongo;
@@ -34,6 +36,7 @@ test("seller applications and explicitly defined admin governance flows", {
   let port;
 
   try {
+    globalThis.fetch = cloudinary.fetch;
     await mongo.connect();
     database = mongo.db(databaseName);
     const probe = createServer();
@@ -49,7 +52,10 @@ test("seller applications and explicitly defined admin governance flows", {
     process.env.BETTER_AUTH_URL = `http://127.0.0.1:${port}`;
     process.env.CLIENT_ORIGIN = "http://localhost:3000";
     process.env.SELLER_DOCUMENT_DIR = documentDirectory;
-    process.env.LISTING_IMAGE_DIR = documentDirectory;
+    process.env.CLOUDINARY_CLOUD_NAME = cloudinary.cloudName;
+    process.env.CLOUDINARY_API_KEY = cloudinary.apiKey;
+    process.env.CLOUDINARY_API_SECRET = cloudinary.apiSecret;
+    delete process.env.CLOUDINARY_URL;
     process.env.NODE_ENV = "test";
 
     const [{ app }, mongodbConfig] = await Promise.all([
@@ -533,6 +539,7 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal(reapprove.status, 409);
     assert.equal((await call(`/api/admin/seller-applications/${applicationId}/reject`, { method: "PATCH", token: admin.token })).status, 409);
   } finally {
+    cloudinary.restore();
     if (server) await new Promise((resolve) => server.close(resolve));
     if (closeMongo) await closeMongo();
     await mongo.db(databaseName).dropDatabase().catch(() => undefined);

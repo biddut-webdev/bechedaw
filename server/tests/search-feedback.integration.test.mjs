@@ -2,12 +2,10 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { MongoClient, ObjectId } from "mongodb";
 import { ConnectionString } from "mongodb-connection-string-url";
 import test from "node:test";
+import { createMockCloudinary } from "./cloudinary-mock.mjs";
 
 const configuredUri = process.env.MONGODB_URI;
 const configuredSecret = process.env.BETTER_AUTH_SECRET;
@@ -25,13 +23,14 @@ test("S10 backend search, validation, profile update, and notification workflows
   const connectionString = new ConnectionString(configuredUri);
   connectionString.pathname = `/${databaseName}`;
   const isolatedUri = connectionString.toString();
-  const imageDirectory = await mkdtemp(join(tmpdir(), "bechedaw-s10-images-"));
+  const cloudinary = createMockCloudinary();
   const mongo = new MongoClient(isolatedUri);
   let server;
   let closeMongo;
   let origin;
 
   try {
+    globalThis.fetch = cloudinary.fetch;
     await mongo.connect();
     const database = mongo.db(databaseName);
     const probe = createServer();
@@ -47,7 +46,10 @@ test("S10 backend search, validation, profile update, and notification workflows
     process.env.MONGODB_URI = isolatedUri;
     process.env.BETTER_AUTH_URL = `http://127.0.0.1:${port}`;
     process.env.CLIENT_ORIGIN = "http://localhost:3000";
-    process.env.LISTING_IMAGE_DIR = imageDirectory;
+    process.env.CLOUDINARY_CLOUD_NAME = cloudinary.cloudName;
+    process.env.CLOUDINARY_API_KEY = cloudinary.apiKey;
+    process.env.CLOUDINARY_API_SECRET = cloudinary.apiSecret;
+    delete process.env.CLOUDINARY_URL;
     process.env.NODE_ENV = "test";
 
     const [{ app }, mongodbConfig] = await Promise.all([
@@ -431,11 +433,11 @@ test("S10 backend search, validation, profile update, and notification workflows
       }
     }
   } finally {
+    cloudinary.restore();
     if (server) await new Promise((resolve) => server.close(resolve));
     if (closeMongo) await closeMongo();
     await mongo.db(databaseName).dropDatabase().catch(() => undefined);
     await mongo.close();
-    await rm(imageDirectory, { recursive: true, force: true });
   }
 
   async function register(prefix, name, accountType) {

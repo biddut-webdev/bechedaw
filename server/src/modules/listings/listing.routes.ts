@@ -3,7 +3,7 @@ import { ObjectId, type Document, type Sort } from "mongodb";
 import { getMongoDatabase } from "../../config/mongodb.ts";
 import { authenticate } from "../../middleware/authenticate.ts";
 import { authorizeRole, requireApprovedSeller } from "../../middleware/authorizeRole.ts";
-import { listingImageType, readListingImage, removeListingImages, storeListingImages, type UploadedImage } from "./imageStorage.ts";
+import { ListingImageStorageError, listingImageType, readListingImage, removeListingImages, storeListingImages, type UploadedImage } from "./imageStorage.ts";
 
 export const listingRoutes = Router();
 
@@ -130,6 +130,10 @@ listingRoutes.get("/images/:reference", async (request, response, next) => {
     const bytes = await readListingImage(reference);
     response.set({ "Content-Type": listingImageType(reference), "Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff" }).send(bytes);
   } catch (error) {
+    if (error instanceof ListingImageStorageError) {
+      if (error.status === 404) { response.status(404).end(); return; }
+      response.status(error.status).json({ error: error.message }); return;
+    }
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") { response.status(404).end(); return; }
     next(error);
   }
@@ -252,7 +256,7 @@ listingRoutes.post("/", ...sellerOnly, async (request, response, next) => {
     response.status(201).json({ listing: sellerListing(listing) });
   } catch (error) {
     if (storedImages.length) await removeListingImages(storedImages).catch(() => undefined);
-    if (error instanceof Error && /image|uploaded/i.test(error.message)) { response.status(400).json({ error: error.message }); return; }
+    if (error instanceof ListingImageStorageError) { response.status(error.status).json({ error: error.message }); return; }
     next(error);
   }
 });
@@ -307,11 +311,11 @@ listingRoutes.patch("/:listingId", ...sellerOnly, async (request, response, next
     };
     await collection.updateOne({ _id: listingId, sellerId: request.authUser!._id }, { $set: update });
     const removed = listing.images.filter((image: string) => !images.includes(image));
-    if (removed.length) await removeListingImages(removed);
+    if (removed.length) await removeListingImages(removed).catch(() => undefined);
     response.json({ listing: sellerListing({ ...listing, ...update }) });
   } catch (error) {
     if (newImages.length) await removeListingImages(newImages).catch(() => undefined);
-    if (error instanceof Error && /image|uploaded/i.test(error.message)) { response.status(400).json({ error: error.message }); return; }
+    if (error instanceof ListingImageStorageError) { response.status(error.status).json({ error: error.message }); return; }
     next(error);
   }
 });
@@ -320,8 +324,14 @@ listingRoutes.delete("/:listingId", ...sellerOnly, async (request, response, nex
   try {
     const listingId = validId(request.params.listingId);
     if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
-    const result = await getMongoDatabase().collection("listings").deleteOne({ _id: listingId, sellerId: request.authUser!._id });
+    const collection = getMongoDatabase().collection("listings");
+    const listing = await collection.findOne({ _id: listingId, sellerId: request.authUser!._id }, { projection: { images: 1 } });
+    if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
+    const result = await collection.deleteOne({ _id: listingId, sellerId: request.authUser!._id });
     if (!result.deletedCount) { response.status(404).json({ error: "Listing not found." }); return; }
+    if (Array.isArray(listing.images) && listing.images.length) {
+      await removeListingImages(listing.images as string[]).catch(() => undefined);
+    }
     response.status(204).end();
   } catch (error) { next(error); }
 });

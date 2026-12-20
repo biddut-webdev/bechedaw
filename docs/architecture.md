@@ -14,8 +14,8 @@ Browser
                            ┌──────────────────────┼───────────────────┐
                            v                      v                   v
                        MongoDB             Payment gateway       AI provider
-                        7 specified domain  Stripe OR             Gemini default
-                        collections         SSLCommerz             or suitable provider
+                        7 specified domain  Stripe Checkout      Gemini default
+                        collections         (selected)            or suitable provider
 ```
 
 Keep frontend and Express backend as separately deployable applications (the submission requires client/server repositories and production behavior; R009–R021, R267–R270). Configure the frontend API origin and backend CORS allowlist through environment variables. The browser never receives database credentials, payment secrets, or AI keys (R011–R012, R225–R227).
@@ -167,7 +167,7 @@ There are **seven specified application collections below**. The audit records t
 
 ### Indexes and database constraints
 
-Only indexes explicitly required by the audit are mandated: unique `users.email`, unique `payments.transactionId`, and unique `reviews.orderId`. MongoDB’s automatic unique `_id` index applies. No other index is specified; add query-performance indexes only after implementation profiling/approval, not as an assumed requirement. Enforce the listed enum values, unique constraints, rating bounds, no-category-delete-with-listings, review eligibility, payment idempotency, and ownership in server-side service logic. Some invariants span documents and require conditional writes/transactions as supported by the selected MongoDB deployment (R023–R032, R058, R129–R130, R182, R208, R214, R286). Exact cascade behavior and soft-delete strategy are unspecified (R145; A08).
+The audit explicitly requires unique `users.email`, `payments.transactionId`, and `reviews.orderId`; MongoDB’s automatic unique `_id` index also applies. The implementation additionally uses a unique partial `payments.orderId` index for pending and paid attempts, plus a unique partial `orders.listingId` index for paid orders, to enforce payment idempotency and one successful purchase per listing. These are implementation invariants, not extra domain collections or schema fields. Add unrelated query-performance indexes only after profiling. Enforce the listed enum values, rating bounds, no-category-delete-with-listings, review eligibility, and ownership in server-side service logic. Some invariants span documents and require conditional writes/transactions as supported by the selected MongoDB deployment (R023–R032, R058, R129–R130, R182, R208, R214, R286). Exact cascade behavior and soft-delete strategy are unspecified (R145; A08).
 
 **Unresolved data decisions:** eighth collection (A01); approved vs active statuses (A02); seller delivery responsibility and refund status flow (A03, A05); account verification/suspension representation (A09–A10); trust-score calculation/display (A21); no invented fields or collections until clarified.
 
@@ -198,7 +198,7 @@ Base path: `/api`. JSON request/response conventions; identifiers are opaque Mon
 | `/api/categories/:categoryId` | PATCH | Admin | Update category (R180–R181). |
 | `/api/categories/:categoryId` | DELETE | Admin | Delete only if no listing references it (R182). |
 | `/api/listings` | POST | Approved Seller | Create own listing with pending status (R146–R147, R242). |
-| `/api/listings/:listingId` | PATCH | Approved Seller (owner only) | Edit own listing details and images; confirmed-order restrictions unresolved (R144, R148–R149; A08). Resolve owner from authenticated principal, not request-supplied sellerId. |
+| `/api/listings/:listingId` | PATCH | Approved Seller (owner only) | Edit own listing details and images (R148); edits are conservatively rejected for listings with confirmed orders pending A08 clarification (R149). Resolve owner from authenticated principal, not request-supplied sellerId. |
 | `/api/listings/:listingId` | DELETE | Approved Seller (owner only) / Admin | Delete/remove while preserving historical order records; exact deletion strategy unresolved (R144–R145, R179; A08). Resolve seller ownership from authenticated principal, not request-supplied sellerId. |
 | `/api/admin/listings` | GET | Admin | List/search/filter/sort all listings (R175–R176). |
 | `/api/admin/listings/:listingId/decision` | PATCH | Admin | Approve/reject pending listing (R177, R303). |
@@ -224,10 +224,12 @@ Base path: `/api`. JSON request/response conventions; identifiers are opaque Mon
 | `/api/orders/:orderId/delivered` | PATCH | Buyer; Seller behavior unresolved | Mark delivery according to confirmed responsibility; do not enable both roles until A03 clarified (R120, R125, R152, R203; A03). |
 | `/api/admin/orders` | GET | Admin | Search by order ID/user; filter status/payment status/date (R183–R185). |
 | `/api/admin/orders/:orderId/refund` | POST | Admin | Handle refund request only when refund flow is clarified (R187; A05, A19). |
-| `/api/orders/:orderId/payment` | POST | Buyer / Seller as buyer | Initiate payment only for valid, non-cancelled order; server loads final amount (R194–R196, R212–R214). |
-| `/api/payments/:paymentId/receipt` | GET | Owning buyer / authorized seller / Admin | Paid-order receipt access; receipt format/optional PDF distinction unresolved (R119, R127, R211; A12). |
+| `/api/payments/orders/:orderId` | POST | Buyer / Seller as buyer | Create a Stripe Checkout Session for a valid, non-cancelled order; server loads final amount and returns a validated Stripe Checkout URL (R194–R196, R212–R214). |
+| `/api/payments/orders/:orderId/cancel` | POST | Owning buyer / Seller as buyer | Verify or expire the buyer’s own pending Stripe Checkout session before allowing retry; this does not cancel the order (R208, R213–R214). |
+| `/api/payments/orders/:orderId/reconcile` | POST | Owning buyer / Seller as buyer | Retrieve the server-stored Checkout Session and reconcile verified payment state when webhooks are delayed; ignore client-supplied payment values (R198, R209–R210, R212). |
+| `/api/payments/webhook` | POST | Stripe | Accept raw-body Stripe events only after signature verification; process supported Checkout completion, async success/failure, and expiry events (R197–R210). |
+| `/api/payments/:paymentId/receipt` | GET | Owning buyer / Admin | Paid-order receipt access; a seller may access only an order they placed as a buyer. Receipt format/optional PDF distinction unresolved (R119, R127, R211; A12). |
 | `/api/payments` | GET | User / Seller / Admin | Role-scoped payment history (R188–R189, R211). |
-| `/api/payments/callback` | POST | Payment gateway | Server callback and verification only; no trust in browser success redirect (R197–R210). |
 | `/api/reviews` | POST | Delivered-order buyer | Create one review for delivered order, rating 1–5 (R121, R129–R130, R284). |
 | `/api/reviews` | GET | User / Seller | Own submitted reviews where required (R115, R128). |
 | `/api/admin/reviews` | GET | Admin | View all reviews (R191). |
@@ -247,10 +249,10 @@ Base path: `/api`. JSON request/response conventions; identifiers are opaque Mon
 ### Payment gateway
 
 1. Client requests order creation; server confirms listing eligibility, reads price from MongoDB, stores order with pending/unpaid state and shipping address (R026, R194–R195, R212–R213).
-2. Server creates gateway checkout using stored order amount and gateway secret, then returns/redirects the browser to Stripe **or** SSLCommerz (R193, R196, R265). Select one gateway during implementation; the assignment permits either.
-3. Gateway calls backend callback. Backend verifies signature/status server-side and checks order state and prior successful payments. Do not treat the browser return URL as proof (R197–R198, R208–R210, R214).
-4. On verified success, persist payment with unique transaction ID and gateway response; atomically/idempotently set order `paymentStatus=paid`, `status=confirmed`; notify buyer/seller as required (R199–R201, R205–R214, R305–R306).
-5. Failed verification does not mark paid; record/update payment status only according to verified outcome. Refund callback/operation is not specified; see A05/A19. Protect any stored gateway response (A20).
+2. Server creates a Stripe Checkout Session using the stored order amount and a Test Mode-only secret key, and returns only a validated HTTPS `checkout.stripe.com` URL (R193, R196, R265). Non-positive stored amounts are rejected before checkout. If Stripe returns `amount_too_small`, the pending attempt is marked failed and the API responds with `409`.
+3. Stripe sends supported signed webhook events to `POST /api/payments/webhook`. The backend verifies the raw-body signature, checks order/payment state, metadata, currency, amount, listing availability and prior successful payments, and does not treat the browser success URL as proof of payment (R197–R198, R208–R210, R214).
+4. On verified success, persist payment with unique transaction ID and safe verification metadata; atomically/idempotently set payment/order paid and confirmed and claim the listing as sold; notify buyer/seller as required (R199–R201, R205–R214, R305–R306).
+5. The buyer can cancel an open Checkout Session or reconcile a stored session after a delayed webhook; both paths retrieve/verify server-side Stripe state and never accept client-supplied payment data. Session cancellation only fails the payment attempt, not the order. Failed verification does not mark paid. Refund callbacks/operations remain unspecified; see A05/A19. Protect any stored gateway response (A20).
 
 ### AI assistant
 
@@ -258,7 +260,7 @@ Frontend posts chat input to `/api/assistant/chat`. Express assistant service re
 
 ### Listing/profile/document images
 
-The forms accept listing images, profile images and the seller application's NID/document upload because these are explicit form/data requirements (R023–R025, R029, R053, R066, R146, R148). Send file data with the corresponding listing create/edit, profile update, or seller-application request; validate image fields (R296, R299). The backend stores/transfers files using a storage mechanism selected at implementation and persists only the resulting reference(s) in the already specified `images[]`, `profileImage`, or `nidOrDocument` field. The assignment does not specify a storage provider, file constraints, or binary-in-MongoDB requirement; none is selected here. Restrict seller-document access to authorized applicant/admin workflows (R074, R227; A20). No upload collection/provider is added.
+The forms accept listing images, profile images and the seller application's NID/document upload because these are explicit form/data requirements (R023-R025, R029, R053, R066, R146, R148). Send file data with the corresponding listing create/edit, profile update, or seller-application request; validate image fields (R296, R299). The backend stores/transfers files using a storage mechanism selected at implementation and persists only the resulting reference(s) in the already specified `images[]`, `profileImage`, or `nidOrDocument` field. Listing images are validated (JPEG/PNG/WebP content and file signature) and uploaded server-side to Cloudinary as `private` resources using `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` (or `CLOUDINARY_URL`); only generated references are stored in `listings.images`, and `/api/listings/images/:reference` streams a signed Cloudinary private download only when an approved listing references it. This avoids runtime local filesystem writes on Vercel/serverless hosts. Seller documents remain in the configured `SELLER_DOCUMENT_DIR` private directory and are restricted to authorized applicant/admin workflows (R074, R227; A20). No upload collection or MongoDB schema field is added.
 
 ### Required notification events
 
@@ -293,12 +295,14 @@ Names are a practical configuration convention; exact names are not prescribed. 
 | `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` | Backend; URL may have a non-secret client counterpart | BetterAuth signing/session configuration; never expose secret (R052, R237–R240). |
 | `CLIENT_ORIGIN` | Backend | CORS allowlist. |
 | `NEXT_PUBLIC_API_BASE_URL` | Frontend | Public API origin only; contains no secret (R011). |
-| `PAYMENT_GATEWAY` | Backend | Selected supported gateway (`stripe` or `sslcommerz`), if configuration uses a switch (R193). |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Backend, Stripe selection only | Gateway requests and callback verification. |
-| SSLCommerz credential variables | Backend, SSLCommerz selection only | Gateway requests and callback verification; exact names depend on provider setup. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Backend only | Stripe Checkout session creation and webhook signature verification (R193, R197–R198). |
 | `GEMINI_API_KEY` (or selected provider equivalent) | Backend only | Assistant provider credential (R225–R226). |
 
 Never put database, BetterAuth signing, payment, or AI credentials in browser bundles or README/test credentials (R010–R012, R225). Keep test credentials for roles as submission documentation requirements, managed separately from secrets (R010, R267–R268).
+
+### MongoDB test isolation
+
+The application selects the `bechedaw` database outside test mode, regardless of the database path in `MONGODB_URI`. In `NODE_ENV=test`, the database path must be a recognized randomized integration-test name; the configuration rejects `bechedaw`, `test`, and non-random names before connecting the application client. Each integration test seeds and drops only its own randomized database. Never point a test harness at either protected database.
 
 ### Minimum package set
 
@@ -324,7 +328,7 @@ Install only the chosen alternative(s); versions and exact BetterAuth/JWT API mu
 | `better-auth` | Authentication and BetterAuth-compatible JWT flow (R052, R237–R240, R259). |
 | `cors` | Configure frontend/backend cross-origin requests for production (R016, R238). |
 | `dotenv` (local development only, if deployment does not inject env vars) | Load local environment configuration; secrets remain environment-supplied (R012). |
-| One gateway SDK: `stripe` **or** SSLCommerz-supported client/API | Integrate the selected payment gateway; selection unresolved until implementation (R193, R265). |
+| `stripe` SDK | Integrate the selected Stripe payment gateway (R193, R265). |
 | Gemini SDK supported by the chosen API version, or selected alternative provider SDK | Backend-only assistant integration (R216, R225–R226, R266). |
 
 No separate ORM, schema package, upload provider, chart library, or notification package is mandated. Choose validation/chart packages only if implementation needs them and keep them within existing audited behavior; no package is installed by this architecture task.
@@ -362,6 +366,6 @@ No separate ORM, schema package, upload provider, chart library, or notification
 - **Password handling:** BetterAuth owns password processing; plaintext storage is prohibited. The exact secure credential field mapping remains subject to adapter schema verification (R023, R052–R053, R259–R260; A01).
 - **Images/documents:** Storage provider, binary storage format and file constraints are not specified. Implement against the named fields only; choose no provider until deployment requirements are known (R023–R025, R029, R053, R066, R146, R148, R299).
 - **Notifications:** Event triggers are required; channel and persistence remain unresolved (R302–R307; A17). Email remains optional (R277).
-- Gateway choice is intentionally left to implementation (`Stripe` or `SSLCommerz`); AI defaults to Gemini but permits another suitable provider (R193, R216, A14).
+- Stripe is the selected payment gateway and AI defaults to Gemini but permits another suitable provider (R193, R216, A14).
 
 Do not turn any unresolved item into a schema field, status transition, endpoint permission, or business rule without clarification. This architecture introduces no eighth collection and does not implement optional distinction features by default.
