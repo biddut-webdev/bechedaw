@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Spinner } from "@/components/feedback/spinner";
+import { ListingImage } from "@/components/listings/listing-image";
 import { protectedApi } from "@/lib/protected-api";
 import { toast } from "@/lib/toast";
 
@@ -300,7 +300,15 @@ export function ListingForm({ listingId }: { listingId?: string }) {
                     onChange={(event) => setExistingImages((items) => event.target.checked ? [...items, image] : items.filter((value) => value !== image))}
                     disabled={busy}
                   />
-                  <Image src={image} alt="Listing image" width={64} height={64} unoptimized className="h-16 w-16 rounded-lg object-cover" />
+                  <ListingImage
+                    src={image}
+                    alt="Listing image"
+                    width={64}
+                    height={64}
+                    className="h-16 w-16 rounded-lg object-cover"
+                    fallbackClassName="grid h-16 w-16 place-items-center rounded-lg bg-stone-100 px-1 text-center text-[10px] font-medium text-stone-400"
+                    fallbackLabel="No image"
+                  />
                 </label>
               ))}
             </div>

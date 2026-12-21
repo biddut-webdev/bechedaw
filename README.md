@@ -76,8 +76,9 @@ npm --prefix server start
 - `MONGODB_URI` — MongoDB connection URI.
 - `BETTER_AUTH_URL` — API public origin, no path/query/fragment.
 - `BETTER_AUTH_SECRET` — random secret of at least 32 characters.
-- `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` — server-side Cloudinary credentials for private listing image storage. `CLOUDINARY_URL` (`cloudinary://<api_key>:<api_secret>@<cloud_name>`) is accepted as an alternative.
-- `SELLER_DOCUMENT_DIR` — persistent storage directory for private seller application documents.
+- `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` - server-side Cloudinary credentials for private listing image storage. `CLOUDINARY_URL` (`cloudinary://<api_key>:<api_secret>@<cloud_name>`) is accepted as an alternative.
+- `LISTING_IMAGE_DIR` - optional private local directory for listing images when Cloudinary is not configured outside production (default `server/private-listing-images`). Production requires Cloudinary credentials and fails closed with `503` when they are missing.
+- `SELLER_DOCUMENT_DIR` - persistent storage directory for private seller application documents.
 - `STRIPE_SECRET_KEY` — Stripe **Test Mode** secret API key (`sk_test_...` or `rk_test_...`) used to create Checkout Sessions server-side. Live keys are rejected.
 - `STRIPE_WEBHOOK_SECRET` — signing secret (`whsec_...`) for the Stripe webhook endpoint, used to verify raw webhook payloads.
 - `GEMINI_API_KEY`, `GEMINI_MODEL` — backend-only Gemini configuration (`gemini-2.5-flash` by default).
@@ -85,7 +86,7 @@ npm --prefix server start
 Production notes:
 
 - Set `NODE_ENV=production`; BetterAuth then uses secure cross-site cookies, so serve the client and API over HTTPS and set `CLIENT_ORIGIN` and `BETTER_AUTH_URL` to the deployed origins.
-- Listing images are uploaded server-side to Cloudinary as private assets, and MongoDB stores only the generated image references in `listings.images`; public image requests are served by the backend only when an approved listing references them. Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` (or `CLOUDINARY_URL`) in the server environment; this works on ephemeral/serverless hosts such as Vercel without local image writes.
+- Listing images are uploaded server-side to Cloudinary as private assets (`type: private`), and MongoDB stores only the generated image references in `listings.images`; `/api/listings/images/:reference` serves an image only when an approved listing references it. In production, configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` (or `CLOUDINARY_URL`); this works on ephemeral/serverless hosts such as Vercel without local image writes, and listing image endpoints fail closed with `503` if production Cloudinary configuration is missing. In local/non-production development without Cloudinary configuration, images are stored privately in `LISTING_IMAGE_DIR` (default `server/private-listing-images`) and served through the same approved-listing-only proxy; legacy local files remain readable when Cloudinary is later configured.
 - Mount a persistent volume for `SELLER_DOCUMENT_DIR`; local disk in ephemeral hosts will lose seller documents on redeploy.
 - Keep `GEMINI_API_KEY`, MongoDB credentials, BetterAuth secret, Stripe keys/webhook secret, and Cloudinary credentials server-side only. Never prefix them with `NEXT_PUBLIC_`.
 - Configure Stripe to send webhooks to `POST /api/payments/webhook` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and `checkout.session.expired`, and set the endpoint's signing secret as `STRIPE_WEBHOOK_SECRET`. For local Test Mode testing, run `stripe listen --forward-to http://localhost:4000/api/payments/webhook` and copy the printed `whsec_...` secret into `server/.env`. The raw request body is verified before any payment or order state changes.
@@ -104,4 +105,4 @@ npm run build:server
 npm --prefix server run test:auth
 ```
 
-`npm --prefix server run test:auth` builds the server and runs the integration/authorization tests against isolated MongoDB databases using `server/.env` (`MONGODB_URI`, `BETTER_AUTH_SECRET`). Payment tests mock Stripe Checkout API responses and send signed Stripe webhook payloads, and listing image tests mock signed Cloudinary upload/download/destroy requests, so they require no live Stripe or Cloudinary credentials. Live Stripe checkout/webhook calls, live Cloudinary storage calls, and live Gemini calls require real credentials and are not part of automated tests.
+`npm --prefix server run test:auth` builds the server and runs the integration/authorization tests against isolated MongoDB databases using `server/.env` (`MONGODB_URI`, `BETTER_AUTH_SECRET`). Payment tests mock Stripe Checkout API responses and send signed Stripe webhook payloads, and listing image tests mock signed Cloudinary upload/download/destroy requests or exercise the non-production local private-storage fallback with temporary directories, so they require no live Stripe or Cloudinary credentials. Live Stripe checkout/webhook calls, live Cloudinary storage calls, and live Gemini calls require real credentials and are not part of automated tests.

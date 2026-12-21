@@ -440,9 +440,33 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
     const trustedListing = await call(`/api/listings/${trustListingId}`);
     assert.equal(trustedListing.status, 200);
     assert.deepEqual(trustedListing.body.listing.sellerTrust, { averageRating: 5, reviewCount: 1 });
+    assert.deepEqual(trustedListing.body.listing.reviews, [], "verified reviews are scoped to their own listing");
+    const unpaidDeliveredOrderId = new ObjectId();
+    await database.collection("orders").insertOne({
+      _id: unpaidDeliveredOrderId, buyerId: buyer.user._id, sellerId: seller.user._id, listingId: trustListingId,
+      amount: 80, status: "delivered", paymentStatus: "unpaid", shippingAddress, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const unpaidDeliveredReview = await call("/api/reviews", {
+      method: "POST", token: buyer.token,
+      body: { orderId: unpaidDeliveredOrderId.toString(), rating: 5, comment: "Unpaid delivered review must fail" },
+    });
+    assert.equal(unpaidDeliveredReview.status, 409, JSON.stringify(unpaidDeliveredReview.body));
+    assert.match(unpaidDeliveredReview.body.error, /paid, delivered/);
+    assert.equal(await database.collection("reviews").countDocuments({ orderId: unpaidDeliveredOrderId }), 0, "unpaid delivered orders cannot be reviewed");
+    await database.collection("listings").updateOne({ _id: listingId }, { $set: { status: "approved" } });
+    const reviewedListing = await call(`/api/listings/${listingId}`);
+    assert.equal(reviewedListing.status, 200);
+    assert.equal(reviewedListing.body.listing.reviews.length, 1);
+    assert.deepEqual(Object.keys(reviewedListing.body.listing.reviews[0]).sort(), ["id", "rating", "comment", "reviewerName", "createdAt"].sort());
+    assert.equal(reviewedListing.body.listing.reviews[0].id, storedReview._id.toString());
+    assert.equal(reviewedListing.body.listing.reviews[0].rating, 5);
+    assert.equal(reviewedListing.body.listing.reviews[0].comment, "Great condition, fast delivery.");
+    assert.equal(reviewedListing.body.listing.reviews[0].reviewerName, "S6 Buyer");
     await database.collection("orders").updateOne({ _id: new ObjectId(orderId) }, { $set: { status: "confirmed" } });
     assert.deepEqual((await call(`/api/listings/${trustListingId}`)).body.listing.sellerTrust, { averageRating: null, reviewCount: 0 }, "reviews on undelivered orders do not affect seller trust");
+    assert.deepEqual((await call(`/api/listings/${listingId}`)).body.listing.reviews, [], "reviews on undelivered orders are not shown publicly");
     await database.collection("orders").updateOne({ _id: new ObjectId(orderId) }, { $set: { status: "delivered" } });
+    assert.equal((await call(`/api/listings/${listingId}`)).body.listing.reviews.length, 1, "delivered verified reviews are shown again");
     const duplicateReview = await call("/api/reviews", { method: "POST", token: buyer.token, body: { orderId, rating: 4, comment: "Second review" } });
     assert.equal(duplicateReview.status, 409);
     assert.match(duplicateReview.body.error, /already been reviewed/);
@@ -476,6 +500,8 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
     assert.equal((await call("/api/admin/reviews", { token: admin.token })).body.reviews.length, 0);
     assert.equal((await call("/api/reviews/mine", { token: buyer.token })).body.reviews.length, 0);
     assert.deepEqual((await call(`/api/listings/${trustListingId}`)).body.listing.sellerTrust, { averageRating: null, reviewCount: 0 }, "unverified reviews do not affect seller trust");
+    assert.deepEqual((await call(`/api/listings/${listingId}`)).body.listing.reviews, [], "removed reviews disappear from public listing details");
+    await database.collection("listings").updateOne({ _id: listingId }, { $set: { status: "sold" } });
 
     assert.equal((await call(`/api/payments/orders/${orderId}/refunds`, { method: "POST" })).status, 401);
     assert.equal((await call(`/api/payments/orders/${orderId}/refunds`, { method: "POST", token: otherBuyer.token })).status, 404);
@@ -557,6 +583,83 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
     assert.equal((await call("/api/payments", { token: buyer.token })).body.payments.some((payment) => payment.orderId === orderId), true);
     assert.equal((await call("/api/payments", { token: otherBuyer.token })).body.payments.length, 0);
     assert.equal((await call("/api/payments", { token: seller.token })).body.payments.length >= 1, true);
+
+    // Approved sellers keep full buyer capabilities while retaining seller access.
+    const sellerBuyListingId = new ObjectId();
+    await database.collection("listings").insertOne({
+      _id: sellerBuyListingId, title: "Seller buyer workflow item", description: "Cross-seller purchase fixture",
+      price: 75, categoryId, condition: "used", location: "Dhaka", images: [], sellerId: secondSeller.user._id,
+      status: "approved", isFeatured: false, views: 0, createdAt: new Date(), updatedAt: new Date(),
+    });
+    const sellerBrowse = await call("/api/listings?q=Seller%20buyer%20workflow%20item");
+    assert.equal(sellerBrowse.status, 200);
+    assert.equal(sellerBrowse.body.listings.some((listing) => listing.id === sellerBuyListingId.toString()), true);
+    assert.equal((await call(`/api/listings/${sellerBuyListingId}`)).status, 200);
+    const sellerWishlistAdd = await call("/api/users/me/wishlist", {
+      method: "POST", token: seller.token, body: { listingId: sellerBuyListingId.toString() },
+    });
+    assert.equal(sellerWishlistAdd.status, 201, JSON.stringify(sellerWishlistAdd.body));
+    assert.equal((await call("/api/users/me/wishlist", { token: seller.token })).body.listings.some((listing) => listing.id === sellerBuyListingId.toString()), true);
+    assert.equal((await call("/api/dashboard/user", { token: seller.token })).body.stats.wishlistCount, 1);
+    assert.equal((await call("/api/orders", {
+      method: "POST", token: seller.token, body: { listingId: trustListingId.toString(), shippingAddress },
+    })).status, 404, "seller-owners cannot buy their own listings");
+    const sellerPurchaseOrder = await call("/api/orders", {
+      method: "POST", token: seller.token, body: { listingId: sellerBuyListingId.toString(), shippingAddress },
+    });
+    assert.equal(sellerPurchaseOrder.status, 201, JSON.stringify(sellerPurchaseOrder.body));
+    const sellerOrderId = sellerPurchaseOrder.body.order.id;
+    assert.equal(sellerPurchaseOrder.body.order.buyerId, seller.user._id.toString());
+    assert.equal(sellerPurchaseOrder.body.order.sellerId, secondSeller.user._id.toString());
+    assert.equal(sellerPurchaseOrder.body.order.amount, 75);
+    assert.equal((await call(`/api/orders/${sellerOrderId}`, { token: secondSeller.token })).status, 404, "seller cannot read the buyer's order as the seller");
+    assert.equal((await call(`/api/orders/${sellerOrderId}`, { token: seller.token })).status, 200);
+    assert.equal((await call("/api/orders", { token: seller.token })).body.orders.some((order) => order.id === sellerOrderId), true);
+    assert.equal((await call("/api/orders", { token: secondSeller.token })).body.orders.some((order) => order.id === sellerOrderId), false);
+    const sellerPayInit = await call(`/api/payments/orders/${sellerOrderId}`, { method: "POST", token: seller.token });
+    assert.equal(sellerPayInit.status, 201, JSON.stringify(sellerPayInit.body));
+    const sellerPaidWebhook = await postStripeWebhook(checkoutSessionPayload("checkout.session.completed", {
+      orderId: sellerOrderId, transactionId: sellerPayInit.body.payment.transactionId, amount: 7500,
+    }));
+    assert.equal(sellerPaidWebhook.status, 200, JSON.stringify(sellerPaidWebhook.body));
+    const sellerOrderPaid = await database.collection("orders").findOne({ _id: new ObjectId(sellerOrderId) });
+    assert.equal(sellerOrderPaid.status, "confirmed");
+    assert.equal(sellerOrderPaid.paymentStatus, "paid");
+    assert.equal((await database.collection("listings").findOne({ _id: sellerBuyListingId })).status, "sold");
+    assert.equal((await call(`/api/orders/${sellerOrderId}/shipped`, { method: "PATCH", token: seller.token })).status, 409, "buyer cannot mark another seller's order shipped");
+    const sellerOrderShipped = await call(`/api/orders/${sellerOrderId}/shipped`, { method: "PATCH", token: secondSeller.token });
+    assert.equal(sellerOrderShipped.status, 200, JSON.stringify(sellerOrderShipped.body));
+    assert.equal(sellerOrderShipped.body.order.status, "shipped");
+    assert.equal((await call(`/api/orders/${sellerOrderId}/delivered`, { method: "PATCH", token: secondSeller.token })).status, 409, "seller cannot mark the buyer's order delivered");
+    const sellerOrderDelivered = await call(`/api/orders/${sellerOrderId}/delivered`, { method: "PATCH", token: seller.token });
+    assert.equal(sellerOrderDelivered.status, 200, JSON.stringify(sellerOrderDelivered.body));
+    assert.equal(sellerOrderDelivered.body.order.status, "delivered");
+    assert.equal((await call("/api/reviews", {
+      method: "POST", token: secondSeller.token, body: { orderId: sellerOrderId, rating: 5, comment: "Not the buyer" },
+    })).status, 404);
+    const sellerReview = await call("/api/reviews", {
+      method: "POST", token: seller.token, body: { orderId: sellerOrderId, rating: 5, comment: "  Smooth cross-seller purchase.  " },
+    });
+    assert.equal(sellerReview.status, 201, JSON.stringify(sellerReview.body));
+    assert.equal(sellerReview.body.review.rating, 5);
+    assert.equal(sellerReview.body.review.comment, "Smooth cross-seller purchase.");
+    assert.equal((await call(`/api/orders/${sellerOrderId}`, { token: seller.token })).body.order.review.comment, "Smooth cross-seller purchase.");
+    assert.equal((await call("/api/reviews", {
+      method: "POST", token: seller.token, body: { orderId: sellerOrderId, rating: 4, comment: "Duplicate seller review" },
+    })).status, 409);
+    assert.equal((await call("/api/reviews/mine", { token: seller.token })).body.reviews.some((review) => (
+      review.orderId === sellerOrderId && review.listingTitle === "Seller buyer workflow item"
+    )), true, "seller purchases appear in My Reviews");
+    const secondSellerListing = await call(`/api/listings/${secondListingId}`);
+    assert.equal(secondSellerListing.status, 200);
+    assert.deepEqual(secondSellerListing.body.listing.sellerTrust, { averageRating: 5, reviewCount: 1 }, "seller reviews contribute to the other seller's trust score");
+    assert.equal((await call("/api/listings/seller", { token: seller.token })).status, 200, "seller retains seller capability after buying");
+    assert.equal((await call("/api/dashboard/seller", { token: seller.token })).status, 200);
+    const sellerBuyerDashboard = await call("/api/dashboard/user", { token: seller.token });
+    assert.equal(sellerBuyerDashboard.status, 200);
+    assert.equal(sellerBuyerDashboard.body.stats.totalOrders, 2);
+    assert.equal(sellerBuyerDashboard.body.stats.totalSpent, 75);
+    assert.equal(sellerBuyerDashboard.body.stats.wishlistCount, 0, "sold wishlist listings are excluded from available wishlist counts");
 
     const concurrentOrder = await call("/api/orders", { method: "POST", token: buyer.token, body: { listingId: secondListingId.toString(), shippingAddress } });
     assert.equal(concurrentOrder.status, 201, JSON.stringify(concurrentOrder.body));

@@ -158,7 +158,7 @@ test("dashboard analytics aggregations, date ranges, roles, and data isolation",
     assert.equal((await call("/api/dashboard/user")).status, 401);
     const buyerDashboard = await call("/api/dashboard/user", { token: buyer.token });
     assert.equal(buyerDashboard.status, 200, JSON.stringify(buyerDashboard.body));
-    assert.deepEqual(buyerDashboard.body.stats, { totalOrders: 6, totalSpent: 355, wishlistCount: 2 });
+    assert.deepEqual(buyerDashboard.body.stats, { totalOrders: 6, totalSpent: 355, wishlistCount: 1 }, "only publicly available approved saved listings are counted");
     assert.equal(buyerDashboard.body.recentOrders.length, 5);
     assert.equal(buyerDashboard.body.recentOrders[0].listingTitle, "S1 Pending");
     assert.equal(buyerDashboard.body.recentOrders[0].amount, 45);

@@ -5,8 +5,11 @@ import { authenticate } from "../../middleware/authenticate.ts";
 import { authorizeOwner } from "../../middleware/authorizeOwner.ts";
 import { authorizeRole, requireApprovedSeller } from "../../middleware/authorizeRole.ts";
 import type { AuthenticatedBusinessUser } from "../../types/express.ts";
+import { mapPublicListings } from "../listings/listing.routes.ts";
+import { getAvailableWishlistListings } from "./wishlist.ts";
 
 export const userRoutes = Router();
+const buyerAccess = [authenticate, authorizeRole("user", "seller")];
 
 function publicUser(user: AuthenticatedBusinessUser) {
   return {
@@ -172,6 +175,103 @@ userRoutes.patch("/me/seller-profile", authenticate, authorizeRole("seller"), re
       return;
     }
     response.json({ user: publicUser(updated) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+userRoutes.get("/me/wishlist", ...buyerAccess, async (request, response, next) => {
+  try {
+    const db = getMongoDatabase();
+    const user = await db.collection<AuthenticatedBusinessUser>("users")
+      .findOne({ _id: request.authUser!._id }, { projection: { wishlist: 1 } });
+    if (!user) {
+      response.status(404).json({ error: "User account not found." });
+      return;
+    }
+    const listings = await mapPublicListings(await getAvailableWishlistListings(db, user.wishlist));
+    response.json({ listings, count: listings.length });
+  } catch (error) {
+    next(error);
+  }
+});
+
+userRoutes.post("/me/wishlist", ...buyerAccess, async (request, response, next) => {
+  try {
+    const rawListingId = request.body?.listingId;
+    const listingId = typeof rawListingId === "string" && ObjectId.isValid(rawListingId)
+      ? new ObjectId(rawListingId)
+      : undefined;
+    if (!listingId) {
+      response.status(400).json({ error: "A valid listingId is required." });
+      return;
+    }
+    const db = getMongoDatabase();
+    const listing = await db.collection("listings").findOne(
+      { _id: listingId, status: "approved" },
+      { projection: { _id: 1, categoryId: 1 } },
+    );
+    if (!listing) {
+      response.status(404).json({ error: "Listing not found." });
+      return;
+    }
+    const activeCategory = await db.collection("categories").findOne(
+      { _id: listing.categoryId, isActive: true },
+      { projection: { _id: 1 } },
+    );
+    if (!activeCategory) {
+      response.status(404).json({ error: "Listing not found." });
+      return;
+    }
+    const result = await db.collection<AuthenticatedBusinessUser>("users").updateOne(
+      { _id: request.authUser!._id, wishlist: { $ne: listingId } },
+      { $addToSet: { wishlist: listingId }, $set: { updatedAt: new Date() } },
+    );
+    const user = await db.collection<AuthenticatedBusinessUser>("users")
+      .findOne({ _id: request.authUser!._id }, { projection: { wishlist: 1 } });
+    if (!user) {
+      response.status(404).json({ error: "User account not found." });
+      return;
+    }
+    const wishlist = await getAvailableWishlistListings(db, user.wishlist);
+    response.status(result.modifiedCount ? 201 : 200).json({
+      saved: true,
+      alreadySaved: result.modifiedCount === 0,
+      listingId: listingId.toString(),
+      wishlistCount: wishlist.length,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+userRoutes.delete("/me/wishlist/:listingId", ...buyerAccess, async (request, response, next) => {
+  try {
+    const rawListingId = request.params.listingId;
+    const listingId = typeof rawListingId === "string" && ObjectId.isValid(rawListingId)
+      ? new ObjectId(rawListingId)
+      : undefined;
+    if (!listingId) {
+      response.status(400).json({ error: "A valid listingId is required." });
+      return;
+    }
+    const db = getMongoDatabase();
+    const result = await db.collection<AuthenticatedBusinessUser>("users").updateOne(
+      { _id: request.authUser!._id, wishlist: listingId },
+      { $pull: { wishlist: listingId }, $set: { updatedAt: new Date() } },
+    );
+    const user = await db.collection<AuthenticatedBusinessUser>("users")
+      .findOne({ _id: request.authUser!._id }, { projection: { wishlist: 1 } });
+    if (!user) {
+      response.status(404).json({ error: "User account not found." });
+      return;
+    }
+    const wishlist = await getAvailableWishlistListings(db, user.wishlist);
+    response.json({
+      removed: result.modifiedCount > 0,
+      listingId: listingId.toString(),
+      wishlistCount: wishlist.length,
+    });
   } catch (error) {
     next(error);
   }

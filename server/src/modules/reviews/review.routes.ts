@@ -51,6 +51,7 @@ reviewRoutes.post("/", ...buyerAccess, async (request, response, next) => {
     const order = await db.collection("orders").findOne({ _id: orderId, buyerId: request.authUser!._id });
     if (!order) { response.status(404).json({ error: "Order not found." }); return; }
     if (order.status !== "delivered") { response.status(409).json({ error: "Only delivered orders can be reviewed." }); return; }
+    if (order.paymentStatus !== "paid") { response.status(409).json({ error: "Only paid, delivered orders can be reviewed." }); return; }
     if (await db.collection("reviews").findOne({ orderId })) {
       response.status(409).json({ error: "This order has already been reviewed." }); return;
     }

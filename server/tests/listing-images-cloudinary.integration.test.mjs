@@ -2,6 +2,9 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MongoClient, ObjectId } from "mongodb";
 import { ConnectionString } from "mongodb-connection-string-url";
 import test from "node:test";
@@ -24,6 +27,7 @@ test("listing images are validated, stored privately in Cloudinary, and served o
   connectionString.pathname = `/${databaseName}`;
   const isolatedUri = connectionString.toString();
   const cloudinary = createMockCloudinary();
+  const localImageDirectory = await mkdtemp(join(tmpdir(), "bechedaw-cloudinary-local-fallback-"));
   const mongo = new MongoClient(isolatedUri);
   let server;
   let closeMongo;
@@ -51,7 +55,7 @@ test("listing images are validated, stored privately in Cloudinary, and served o
     process.env.CLOUDINARY_API_KEY = cloudinary.apiKey;
     process.env.CLOUDINARY_API_SECRET = cloudinary.apiSecret;
     delete process.env.CLOUDINARY_URL;
-    delete process.env.LISTING_IMAGE_DIR;
+    process.env.LISTING_IMAGE_DIR = localImageDirectory;
     process.env.NODE_ENV = "test";
 
     const [{ app }, mongodbConfig] = await Promise.all([
@@ -245,12 +249,17 @@ test("listing images are validated, stored privately in Cloudinary, and served o
     delete process.env.CLOUDINARY_CLOUD_NAME;
     delete process.env.CLOUDINARY_API_KEY;
     delete process.env.CLOUDINARY_API_SECRET;
+    const uploadsBeforeUnconfigured = cloudinary.uploads.length;
     const unconfiguredUpload = await call("/api/listings", { method: "POST", token: seller.token, body: listingBody("Unconfigured storage listing") });
-    assert.equal(unconfiguredUpload.status, 503, JSON.stringify(unconfiguredUpload.body));
-    assert.match(unconfiguredUpload.body.error, /not configured/i);
+    assert.equal(unconfiguredUpload.status, 201, JSON.stringify(unconfiguredUpload.body));
+    assert.equal(cloudinary.uploads.length, uploadsBeforeUnconfigured, "local fallback uploads must not call Cloudinary");
+    assert.deepEqual(
+      await readFile(join(localImageDirectory, unconfiguredUpload.body.listing.images[0].split("/").pop())),
+      png,
+    );
     const downloadsBeforeUnconfigured = cloudinary.downloads.length;
     const unconfiguredRead = await call(created.body.listing.images[0], { parseJson: false });
-    assert.equal(unconfiguredRead.status, 503);
+    assert.equal(unconfiguredRead.status, 404, "Cloudinary-only image is unavailable from the local fallback");
     assert.equal(cloudinary.downloads.length, downloadsBeforeUnconfigured);
     process.env.CLOUDINARY_URL = `cloudinary://${encodeURIComponent(originalEnv.apiKey)}:${encodeURIComponent(originalEnv.apiSecret)}@${originalEnv.cloudName}`;
     const urlConfiguredRead = await call(created.body.listing.images[0], { parseJson: false });
@@ -311,6 +320,7 @@ test("listing images are validated, stored privately in Cloudinary, and served o
     if (closeMongo) await closeMongo();
     await mongo.db(databaseName).dropDatabase().catch(() => undefined);
     await mongo.close();
+    await rm(localImageDirectory, { recursive: true, force: true });
   }
 
   async function register(prefix, name, accountType) {

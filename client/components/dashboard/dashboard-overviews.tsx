@@ -181,7 +181,10 @@ export function BuyerDashboard() {
   return (
     <main className="mx-auto max-w-7xl px-4 py-7 sm:px-6 lg:px-8">
       <PageHeading kicker="Buyer overview" title="Your marketplace snapshot" description="Track your orders, spending, saved listings, and the latest feedback you have shared.">
-        <Link href="/dashboard/user/orders" className="rounded-xl bg-emerald-800 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-900">View all orders</Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/dashboard/user/wishlist" className="rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-sm font-bold text-stone-800 shadow-sm transition hover:bg-stone-50">View wishlist</Link>
+          <Link href="/dashboard/user/orders" className="rounded-xl bg-emerald-800 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-900">View all orders</Link>
+        </div>
       </PageHeading>
 
       <div className="mt-7">

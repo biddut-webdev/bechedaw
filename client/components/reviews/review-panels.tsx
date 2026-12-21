@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Spinner } from "@/components/feedback/spinner";
 import { protectedApi } from "@/lib/protected-api";
+import { validateReviewInput } from "@/lib/reviews";
 import { toast } from "@/lib/toast";
 
 type Review = { id: string; rating: number; comment: string; createdAt: string };
@@ -31,24 +32,16 @@ export function OrderReviewSection({ orderId, review, onSubmitted }: { orderId: 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
-    const numericRating = Number(rating);
-    const trimmed = comment.trim();
-    const validation = !Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5
-      ? "Choose a rating from 1 to 5."
-      : !trimmed
-        ? "Review comment is required."
-        : trimmed.length > 1000
-          ? "Review comment must be 1,000 characters or fewer."
-          : "";
-    if (validation) {
-      setError(validation);
-      toast.error(validation);
+    const validation = validateReviewInput(rating, comment);
+    if (!validation.ok) {
+      setError(validation.error);
+      toast.error(validation.error);
       return;
     }
 
     setBusy(true);
     try {
-      await protectedApi("/api/reviews", { method: "POST", body: JSON.stringify({ orderId, rating: numericRating, comment: trimmed }) });
+      await protectedApi("/api/reviews", { method: "POST", body: JSON.stringify({ orderId, rating: validation.rating, comment: validation.comment }) });
       setComment("");
       toast.success("Your review has been submitted.");
       onSubmitted();

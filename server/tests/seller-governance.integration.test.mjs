@@ -407,13 +407,35 @@ test("seller applications and explicitly defined admin governance flows", {
     assert.equal(pendingCategoryDelete.status, 409, "referenced category cannot be deleted");
     const approvedListing = await call(`/api/admin/listings/${listingId}/decision`, { method: "PATCH", token: admin.token, body: { status: "approved" } });
     assert.equal(approvedListing.status, 200);
+    assert.equal(approvedListing.body.listing.status, "approved");
+    const approvedListingRecord = await database.collection("listings").findOne({ _id: new ObjectId(listingId) });
+    assert.equal(approvedListingRecord.isFeatured, false, "approval does not automatically feature a listing");
     assert.equal((await call(`/api/listings/${listingId}`)).status, 200);
+    assert.equal((await call("/api/listings?q=S5%20edited%20listing")).body.listings.some((listing) => listing.id === listingId), true, "approved listings appear in public browse/search");
+    assert.equal((await call("/api/listings/featured")).body.listings.some((listing) => listing.id === listingId), false, "approved but unfeatured listings stay out of Featured Finds");
+    const sellerListingsAfterApproval = await call("/api/listings/seller", { token: listingSeller.token });
+    assert.equal(sellerListingsAfterApproval.status, 200);
+    const sellerApprovedListing = sellerListingsAfterApproval.body.listings.find((listing) => listing.id === listingId);
+    assert.equal(sellerApprovedListing?.status, "approved");
+    assert.equal(sellerApprovedListing?.isFeatured, false);
+    const sellerDashboardAfterApproval = await call("/api/dashboard/seller", { token: listingSeller.token });
+    assert.equal(sellerDashboardAfterApproval.status, 200, JSON.stringify(sellerDashboardAfterApproval.body));
+    assert.deepEqual(sellerDashboardAfterApproval.body.stats.listings, { total: 2, active: 1, approved: 1, pending: 1, sold: 0, rejected: 0 });
+    assert.deepEqual(sellerDashboardAfterApproval.body.listingStatusDistribution, [
+      { status: "approved", count: 1 },
+      { status: "pending", count: 1 },
+    ]);
+    const activeAdminListings = await call("/api/admin/listings?status=active", { token: admin.token });
+    assert.equal(activeAdminListings.status, 200);
+    assert.equal(activeAdminListings.body.listings.some((listing) => listing.id === listingId), true, "admin active filter maps to approved/active listings");
+    assert.equal(activeAdminListings.body.listings.some((listing) => listing.id === expensiveListingId), false, "pending listings are not returned by admin active filter");
     const publicImagePath = (await call(`/api/listings/${listingId}`)).body.listing.images[0];
     const publicImage = await call(publicImagePath, { parseJson: false });
     assert.equal(publicImage.status, 200);
     assert.equal((await call(`/api/admin/listings/${listingId}/featured`, { method: "PATCH", token: admin.token, body: { isFeatured: true } })).body.listing.isFeatured, true);
     assert.equal((await call("/api/listings/featured")).body.listings.some((listing) => listing.id === listingId), true);
     assert.equal((await call(`/api/admin/listings/${listingId}/featured`, { method: "PATCH", token: admin.token, body: { isFeatured: false } })).body.listing.isFeatured, false);
+    assert.equal((await call("/api/listings/featured")).body.listings.some((listing) => listing.id === listingId), false, "unfeatured listings leave Featured Finds");
 
     const suspensionListing = await call("/api/listings", {
       method: "POST", token: otherApprovedSeller.token, body: listingPayload("Suspension preservation fixture"),

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Spinner } from "@/components/feedback/spinner";
 import { OrderReviewSection } from "@/components/reviews/review-panels";
 import { protectedApi, protectedFile } from "@/lib/protected-api";
@@ -317,6 +318,7 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
   const [cancellingPending, setCancellingPending] = useState(false);
   const [cancellingOrder, setCancellingOrder] = useState(false);
   const [requestingRefund, setRequestingRefund] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"" | "cancel-pending" | "cancel-order" | "refund">("");
   const [pollCount, setPollCount] = useState(0);
   const [busyAction, setBusyAction] = useState<"" | "pay" | "delivered" | "shipped">("");
   const [downloadingId, setDownloadingId] = useState("");
@@ -718,10 +720,10 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
                 <button type="button" disabled={checkingStatus || cancellingPending} onClick={() => void refreshStatus()} className={secondaryButton}>
                   {checkingStatus ? <Spinner label="Checking status…" className="text-sm font-bold text-stone-800" /> : "Refresh status"}
                 </button>
-                <button type="button" disabled={cancellingPending || checkingStatus} onClick={() => void cancelPending()} className={secondaryButton}>
+                <button type="button" disabled={cancellingPending || checkingStatus} onClick={() => setConfirmAction("cancel-pending")} className={secondaryButton}>
                   {cancellingPending ? <Spinner label="Cancelling session…" className="text-sm font-bold text-stone-800" /> : "Cancel attempt & retry"}
                 </button>
-                <button type="button" disabled={cancellingOrder || cancellingPending} onClick={() => void cancelOrder()} className={secondaryButton}>
+                <button type="button" disabled={cancellingOrder || cancellingPending} onClick={() => setConfirmAction("cancel-order")} className={secondaryButton}>
                   {cancellingOrder ? "Cancelling order…" : "Cancel order"}
                 </button>
               </div>
@@ -731,7 +733,7 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
               <button type="button" disabled={busy} onClick={() => void pay()} className={primaryButton}>
                 {busy && busyAction === "pay" ? <Spinner label="Opening Stripe Checkout…" className="text-sm font-bold text-white" /> : order.paymentStatus === "failed" ? "Retry payment" : "Pay securely"}
               </button>
-              <button type="button" disabled={cancellingOrder} onClick={() => void cancelOrder()} className={secondaryButton}>
+              <button type="button" disabled={cancellingOrder} onClick={() => setConfirmAction("cancel-order")} className={secondaryButton}>
                 {cancellingOrder ? "Cancelling order…" : "Cancel order"}
               </button>
               {(payment === "verification-pending" || payment === "success") && (
@@ -754,7 +756,7 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
               <p key={refund.id} className="mb-2 text-sm text-stone-600">Refund request: <span className="font-semibold capitalize">{refund.status}</span></p>
             ))}
             {!order.refundRequests?.some((refund) => refund.status === "pending" || refund.status === "processing") && (
-              <button type="button" disabled={requestingRefund} onClick={() => void requestRefund()} className={secondaryButton}>
+              <button type="button" disabled={requestingRefund} onClick={() => setConfirmAction("refund")} className={secondaryButton}>
                 {requestingRefund ? "Submitting request…" : "Request refund"}
               </button>
             )}
@@ -765,7 +767,27 @@ export function OrderDetail({ orderId, basePath = "/dashboard/user/orders", paym
       </section>
 
       <OrderTimeline order={order} />
-      {order.status === "delivered" && <OrderReviewSection orderId={order.id} review={order.review ?? null} onSubmitted={() => setRefresh((value) => value + 1)} />}
+      {order.status === "delivered" && order.paymentStatus === "paid" && <OrderReviewSection orderId={order.id} review={order.review ?? null} onSubmitted={() => setRefresh((value) => value + 1)} />}
+      <ConfirmDialog
+        open={confirmAction !== ""}
+        title={confirmAction === "cancel-pending" ? "Cancel pending checkout attempt?" : confirmAction === "cancel-order" ? "Cancel order?" : "Request refund?"}
+        description={
+          confirmAction === "cancel-pending"
+            ? "This cancels the pending Stripe Checkout attempt so you can retry payment. The order itself stays open."
+            : confirmAction === "cancel-order"
+              ? "This cancels the order and any pending checkout attempt. If Stripe has already confirmed payment, the order cannot be cancelled and must use the refund request workflow."
+              : "An administrator will review this refund request. The order and payment are marked refunded only after Stripe confirms a full refund."
+        }
+        confirmLabel={confirmAction === "cancel-pending" ? "Cancel attempt" : confirmAction === "cancel-order" ? "Cancel order" : "Request refund"}
+        onConfirm={() => {
+          const action = confirmAction;
+          setConfirmAction("");
+          if (action === "cancel-pending") void cancelPending();
+          else if (action === "cancel-order") void cancelOrder();
+          else if (action === "refund") void requestRefund();
+        }}
+        onCancel={() => setConfirmAction("")}
+      />
     </main>
   );
 }
@@ -961,6 +983,7 @@ export function AdminOrderDetail({ orderId }: { orderId: string }) {
   } | null>(null);
   const [error, setError] = useState("");
   const [busyRefund, setBusyRefund] = useState("");
+  const [confirmRefund, setConfirmRefund] = useState<{ id: string; decision: "approved" | "rejected" } | null>(null);
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
@@ -1015,10 +1038,10 @@ export function AdminOrderDetail({ orderId }: { orderId: string }) {
                 <p className="text-sm text-stone-700">Requested {new Date(refund.requestedAt).toLocaleString()} · <span className="font-semibold capitalize">{refund.status}</span></p>
                 {refund.status === "pending" && (
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={busyRefund === refund.id} onClick={() => void decideRefund(refund.id, "approved")} className={primaryButton}>
+                    <button type="button" disabled={busyRefund === refund.id} onClick={() => setConfirmRefund({ id: refund.id, decision: "approved" })} className={primaryButton}>
                       {busyRefund === refund.id ? "Processing Stripe refund…" : "Approve & refund"}
                     </button>
-                    <button type="button" disabled={busyRefund === refund.id} onClick={() => void decideRefund(refund.id, "rejected")} className={secondaryButton}>Reject request</button>
+                    <button type="button" disabled={busyRefund === refund.id} onClick={() => setConfirmRefund({ id: refund.id, decision: "rejected" })} className={secondaryButton}>Reject request</button>
                   </div>
                 )}
               </div>
@@ -1027,6 +1050,23 @@ export function AdminOrderDetail({ orderId }: { orderId: string }) {
           </section>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmRefund)}
+        title={confirmRefund?.decision === "approved" ? "Approve and refund this request?" : "Reject refund request?"}
+        description={
+          confirmRefund?.decision === "approved"
+            ? "This immediately calls Stripe for a full refund. The order and payment are marked refunded only after Stripe confirms success."
+            : "This rejects the refund request without issuing a refund. The order and payment status stay unchanged."
+        }
+        confirmLabel={confirmRefund?.decision === "approved" ? "Approve & refund" : "Reject request"}
+        busy={Boolean(confirmRefund && busyRefund === confirmRefund.id)}
+        onConfirm={() => {
+          const target = confirmRefund;
+          if (!target) return;
+          void decideRefund(target.id, target.decision).finally(() => setConfirmRefund(null));
+        }}
+        onCancel={() => { if (!busyRefund) setConfirmRefund(null); }}
+      />
     </main>
   );
 }

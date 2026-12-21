@@ -3,6 +3,7 @@ import type { Document } from "mongodb";
 import { getMongoDatabase } from "../../config/mongodb.ts";
 import { authenticate } from "../../middleware/authenticate.ts";
 import { authorizeRole, requireApprovedSeller } from "../../middleware/authorizeRole.ts";
+import { getAvailableWishlistListings } from "../users/wishlist.ts";
 
 export const dashboardRoutes = Router();
 
@@ -92,7 +93,7 @@ dashboardRoutes.get("/user", ...buyerAccess, async (request, response, next) => 
   try {
     const db = getMongoDatabase();
     const userId = request.authUser!._id;
-    const [orderStatsRows, wishlistRows, recentOrders, recentReviews] = await Promise.all([
+    const [orderStatsRows, userRow, recentOrders, recentReviews] = await Promise.all([
       db.collection("orders").aggregate([
         { $match: { buyerId: userId } },
         {
@@ -117,10 +118,7 @@ dashboardRoutes.get("/user", ...buyerAccess, async (request, response, next) => 
         },
         { $project: { _id: 0, totalOrders: 1, totalSpent: { $round: ["$totalSpent", 2] } } },
       ]).toArray(),
-      db.collection("users").aggregate([
-        { $match: { _id: userId } },
-        { $project: { _id: 0, wishlistCount: { $size: { $ifNull: ["$wishlist", []] } } } },
-      ]).toArray(),
+      db.collection("users").findOne({ _id: userId }, { projection: { wishlist: 1 } }),
       db.collection("orders").aggregate([
         { $match: { buyerId: userId } },
         { $sort: { createdAt: -1 } },
@@ -166,11 +164,13 @@ dashboardRoutes.get("/user", ...buyerAccess, async (request, response, next) => 
       ]).toArray(),
     ]);
 
+    const wishlistListings = await getAvailableWishlistListings(db, userRow?.wishlist);
+
     response.json({
       stats: {
         totalOrders: orderStatsRows[0]?.totalOrders ?? 0,
         totalSpent: orderStatsRows[0]?.totalSpent ?? 0,
-        wishlistCount: wishlistRows[0]?.wishlistCount ?? 0,
+        wishlistCount: wishlistListings.length,
       },
       recentOrders,
       recentReviews,

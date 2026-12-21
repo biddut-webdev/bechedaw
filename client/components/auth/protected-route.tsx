@@ -22,6 +22,7 @@ const navLinks: Record<BusinessIdentity["role"], NavLink[]> = {
     { label: "Overview", href: "/dashboard/user" },
     { label: "My Orders", href: "/dashboard/user/orders" },
     { label: "My Reviews", href: "/dashboard/user/reviews" },
+    { label: "My Wishlist", href: "/dashboard/user/wishlist" },
     { label: "My Profile", href: "/dashboard/user/profile" },
     { label: "Become a Seller", href: "/dashboard/user/become-seller" },
     { label: "Browse Listings", href: "/browse" },
@@ -33,6 +34,7 @@ const navLinks: Record<BusinessIdentity["role"], NavLink[]> = {
     { label: "My Sales", href: "/dashboard/seller/sales" },
     { label: "My Purchases", href: "/dashboard/seller/purchases" },
     { label: "My Reviews", href: "/dashboard/user/reviews" },
+    { label: "My Wishlist", href: "/dashboard/user/wishlist" },
     { label: "My Profile", href: "/dashboard/seller/profile" },
   ],
   admin: [

@@ -1,21 +1,32 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getCloudinaryConfig, type CloudinaryConfig } from "../../config/env.ts";
 
 const imageTypes = new Map([["image/jpeg", ".jpg"], ["image/png", ".png"], ["image/webp", ".webp"]]);
 const cloudinaryApiBase = "https://api.cloudinary.com";
 const listingImageFolder = "bechedaw/listing-images";
 const requestTimeoutMs = 15_000;
+const localDirectoryDefault = fileURLToPath(new URL("../../../private-listing-images/", import.meta.url));
+const imageReferencePattern = /^[0-9a-f-]{36}\.(jpg|png|webp)$/;
+const parsedReferencePattern = /^([0-9a-f-]{36})\.(jpg|png|webp)$/;
 
 export interface UploadedImage { contentType: string; contentBase64: string }
 
+interface DecodedImage { bytes: Buffer; contentType: string; extension: string }
+
 export class ListingImageStorageError extends Error {
-  constructor(message: string, readonly status: number) {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
     this.name = "ListingImageStorageError";
+    this.status = status;
   }
 }
 
-function decodeImage(image: UploadedImage): { bytes: Buffer; contentType: string; extension: string } {
+function decodeImage(image: UploadedImage): DecodedImage {
   const extension = imageTypes.get(image?.contentType);
   if (!extension || typeof image?.contentBase64 !== "string") {
     throw new ListingImageStorageError("Images must be JPEG, PNG, or WebP files.", 400);
@@ -34,10 +45,67 @@ function decodeImage(image: UploadedImage): { bytes: Buffer; contentType: string
   return { bytes, contentType: image.contentType, extension };
 }
 
+export function isListingImageReference(value: unknown): boolean {
+  return typeof value === "string" && imageReferencePattern.test(value);
+}
+
 function parseReference(reference: string): { publicId: string; format: string } | undefined {
-  const match = typeof reference === "string" ? reference.match(/^([0-9a-f-]{36})\.(jpg|png|webp)$/) : null;
+  const match = typeof reference === "string" ? reference.match(parsedReferencePattern) : null;
   if (!match) return undefined;
   return { publicId: `${listingImageFolder}/${match[1]}`, format: match[2] };
+}
+
+function cloudinaryEnvironmentConfigured(): boolean {
+  return ["CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "CLOUDINARY_URL"]
+    .some((name) => Boolean(process.env[name]?.trim()));
+}
+
+function useLocalStorage(): boolean {
+  return !cloudinaryEnvironmentConfigured() && process.env.NODE_ENV !== "production";
+}
+
+function localDirectory(): string {
+  return resolve(process.env.LISTING_IMAGE_DIR?.trim() || localDirectoryDefault);
+}
+
+function isMissingFileError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
+}
+
+async function storeLocalImages(images: DecodedImage[]): Promise<string[]> {
+  const directory = localDirectory();
+  const stored: string[] = [];
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    for (const image of images) {
+      const reference = `${randomUUID()}${image.extension}`;
+      await writeFile(join(directory, reference), image.bytes, { flag: "wx", mode: 0o600 });
+      stored.push(reference);
+    }
+    return stored;
+  } catch (error) {
+    await Promise.allSettled(stored.map((reference) => rm(join(directory, reference), { force: true })));
+    if (error instanceof ListingImageStorageError) throw error;
+    throw new ListingImageStorageError("Listing image could not be uploaded.", 502);
+  }
+}
+
+async function readLocalImage(reference: string): Promise<Buffer> {
+  try {
+    return await readFile(join(localDirectory(), reference));
+  } catch (error) {
+    if (isMissingFileError(error)) throw new ListingImageStorageError("Image not found.", 404);
+    throw new ListingImageStorageError("Listing image could not be loaded.", 502);
+  }
+}
+
+async function readLocalImageIfPresent(reference: string): Promise<Buffer | null> {
+  try {
+    return await readLocalImage(reference);
+  } catch (error) {
+    if (error instanceof ListingImageStorageError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 function config(): CloudinaryConfig {
@@ -236,6 +304,7 @@ async function destroyImage(publicId: string, configValue: CloudinaryConfig): Pr
 export async function storeListingImages(images: UploadedImage[]): Promise<string[]> {
   const decodedImages = images.map(decodeImage);
   if (!decodedImages.length) return [];
+  if (useLocalStorage()) return storeLocalImages(decodedImages);
   const configValue = config();
   const stored: string[] = [];
   try {
@@ -255,6 +324,7 @@ export async function storeListingImages(images: UploadedImage[]): Promise<strin
 export async function readListingImage(reference: string): Promise<Buffer> {
   const parsed = parseReference(reference);
   if (!parsed) throw new ListingImageStorageError("Image not found.", 404);
+  if (useLocalStorage()) return readLocalImage(reference);
   const configValue = config();
   const parameters = {
     timestamp: Math.floor(Date.now() / 1000).toString(),
@@ -274,19 +344,26 @@ export async function readListingImage(reference: string): Promise<Buffer> {
       signal: AbortSignal.timeout(requestTimeoutMs),
     });
   } catch {
+    const legacyImage = await readLocalImageIfPresent(reference);
+    if (legacyImage) return legacyImage;
     throw new ListingImageStorageError("Listing image could not be loaded.", 502);
   }
-  if (response.status === 404) throw new ListingImageStorageError("Image not found.", 404);
+  if (response.status === 404) {
+    const legacyImage = await readLocalImageIfPresent(reference);
+    if (legacyImage) return legacyImage;
+    throw new ListingImageStorageError("Image not found.", 404);
+  }
   if (!response.ok) throw new ListingImageStorageError("Listing image could not be loaded.", 502);
   return Buffer.from(await response.arrayBuffer());
 }
 
 export async function removeListingImages(references: string[]): Promise<void> {
-  const publicIds = references
-    .map(parseReference)
-    .filter((parsed): parsed is { publicId: string; format: string } => Boolean(parsed))
-    .map((parsed) => parsed.publicId);
-  if (!publicIds.length) return;
+  const validReferences = references.filter((reference) => isListingImageReference(reference));
+  if (!validReferences.length) return;
+  const directory = localDirectory();
+  await Promise.allSettled(validReferences.map((reference) => rm(join(directory, reference), { force: true })));
+  if (useLocalStorage()) return;
+  const publicIds = validReferences.map((reference) => parseReference(reference)!.publicId);
   const configValue = config();
   const results = await Promise.allSettled(publicIds.map((publicId) => destroyImage(publicId, configValue)));
   const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");

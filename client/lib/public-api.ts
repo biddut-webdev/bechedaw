@@ -5,6 +5,14 @@ export interface PublicCategory {
   image: string;
 }
 
+export interface PublicListingReview {
+  id: string;
+  rating: number;
+  comment: string;
+  reviewerName: string;
+  createdAt: string;
+}
+
 export interface PublicListing {
   id: string;
   title: string;
@@ -12,6 +20,7 @@ export interface PublicListing {
   price: number;
   sellerId?: string;
   sellerTrust: { averageRating: number | null; reviewCount: number };
+  reviews?: PublicListingReview[];
   category: { id: string; name: string };
   condition: string;
   location: string;
@@ -50,7 +59,21 @@ export interface PublicTestimonial {
   createdAt: string;
 }
 
-const apiOrigin = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000";
+const apiOrigin = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000").replace(/\/+$/, "");
+
+export function resolveApiAssetUrl(value: string): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(trimmed) || trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return trimmed;
+  return `${apiOrigin}${trimmed.startsWith("/") ? trimmed : `/${trimmed}`}`;
+}
+
+export function resolveListingImageUrl(images: unknown, index = 0): string {
+  if (!Array.isArray(images) || !Number.isInteger(index) || index < 0) return "";
+  const image = images[index];
+  return typeof image === "string" ? resolveApiAssetUrl(image) : "";
+}
 
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`${apiOrigin}${path}`, { cache: "no-store" });

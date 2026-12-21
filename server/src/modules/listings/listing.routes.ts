@@ -3,7 +3,7 @@ import { ObjectId, type Document, type Sort } from "mongodb";
 import { getMongoDatabase } from "../../config/mongodb.ts";
 import { authenticate } from "../../middleware/authenticate.ts";
 import { authorizeRole, requireApprovedSeller } from "../../middleware/authorizeRole.ts";
-import { ListingImageStorageError, listingImageType, readListingImage, removeListingImages, storeListingImages, type UploadedImage } from "./imageStorage.ts";
+import { isListingImageReference, ListingImageStorageError, listingImageType, readListingImage, removeListingImages, storeListingImages, type UploadedImage } from "./imageStorage.ts";
 
 export const listingRoutes = Router();
 
@@ -49,7 +49,32 @@ function validateListingBody(body: Record<string, unknown>, requireUploadedImage
   return undefined;
 }
 
-async function mapPublicListings(rawListings: Document[]) {
+const listingImageProxyPrefix = "/api/listings/images/";
+
+function listingImageUrl(image: unknown): string | undefined {
+  if (typeof image !== "string") return undefined;
+  const value = image.trim();
+  if (!value) return undefined;
+  if (isListingImageReference(value)) return `${listingImageProxyPrefix}${encodeURIComponent(value)}`;
+  if (/^https?:\/\//i.test(value)) return value;
+  if (value.startsWith(listingImageProxyPrefix)) {
+    try {
+      const raw = value.slice(listingImageProxyPrefix.length).split(/[?#]/)[0];
+      const decoded = decodeURIComponent(raw);
+      return isListingImageReference(decoded) ? `${listingImageProxyPrefix}${encodeURIComponent(decoded)}` : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function listingImageUrls(images: unknown): string[] {
+  if (!Array.isArray(images)) return [];
+  return images.map(listingImageUrl).filter((image): image is string => Boolean(image));
+}
+
+export async function mapPublicListings(rawListings: Document[]) {
   const db = getMongoDatabase();
   const categoryIds = rawListings.map((listing) => listing.categoryId).filter((id) => id instanceof ObjectId);
   const categories = categoryIds.length ? await db.collection("categories").find({ _id: { $in: categoryIds }, isActive: true }).toArray() : [];
@@ -93,7 +118,7 @@ async function mapPublicListings(rawListings: Document[]) {
       sellerTrust: sellerId ? trustBySeller.get(sellerId) ?? { averageRating: null, reviewCount: 0 } : { averageRating: null, reviewCount: 0 },
       category: { id: category._id.toString(), name: category.name }, condition: listing.condition,
       location: listing.location,
-      images: Array.isArray(listing.images) ? listing.images.map((image: string) => `/api/listings/images/${encodeURIComponent(image)}`) : [],
+      images: listingImageUrls(listing.images),
       createdAt: listing.createdAt,
     };
   });
@@ -109,7 +134,7 @@ function sellerListing(listing: Document) {
   return {
     id: listing._id.toString(), title: listing.title, description: listing.description, price: listing.price,
     categoryId: listing.categoryId?.toString(), condition: listing.condition, location: listing.location,
-    images: Array.isArray(listing.images) ? listing.images.map((image: string) => `/api/listings/images/${encodeURIComponent(image)}`) : [],
+    images: listingImageUrls(listing.images),
     status: listing.status, isFeatured: listing.isFeatured, views: listing.views, createdAt: listing.createdAt,
   };
 }
@@ -329,6 +354,10 @@ listingRoutes.delete("/:listingId", ...sellerOnly, async (request, response, nex
     if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
     const result = await collection.deleteOne({ _id: listingId, sellerId: request.authUser!._id });
     if (!result.deletedCount) { response.status(404).json({ error: "Listing not found." }); return; }
+    await getMongoDatabase().collection("users").updateMany(
+      { wishlist: listingId },
+      [{ $set: { wishlist: { $filter: { input: { $ifNull: ["$wishlist", []] }, as: "item", cond: { $ne: ["$$item", listingId] } } } } }],
+    );
     if (Array.isArray(listing.images) && listing.images.length) {
       await removeListingImages(listing.images as string[]).catch(() => undefined);
     }
@@ -336,12 +365,52 @@ listingRoutes.delete("/:listingId", ...sellerOnly, async (request, response, nex
   } catch (error) { next(error); }
 });
 
+async function verifiedListingReviews(listingId: ObjectId) {
+  return getMongoDatabase().collection("reviews").aggregate<{
+    id: string;
+    rating: number;
+    comment: string;
+    reviewerName: string;
+    createdAt: Date;
+  }>([
+    { $match: { listingId, rating: { $gte: 1, $lte: 5 } } },
+    { $lookup: { from: "orders", localField: "orderId", foreignField: "_id", as: "verifiedOrder" } },
+    { $unwind: "$verifiedOrder" },
+    {
+      $match: {
+        "verifiedOrder.status": "delivered",
+        "verifiedOrder.paymentStatus": "paid",
+        $expr: {
+          $and: [
+            { $eq: ["$reviewerId", "$verifiedOrder.buyerId"] },
+            { $eq: ["$sellerId", "$verifiedOrder.sellerId"] },
+            { $eq: ["$listingId", "$verifiedOrder.listingId"] },
+          ],
+        },
+      },
+    },
+    { $lookup: { from: "users", localField: "reviewerId", foreignField: "_id", as: "reviewer" } },
+    { $unwind: { path: "$reviewer", preserveNullAndEmptyArrays: true } },
+    { $sort: { createdAt: -1, _id: -1 } },
+    {
+      $project: {
+        _id: 0,
+        id: { $toString: "$_id" },
+        rating: 1,
+        comment: 1,
+        reviewerName: { $ifNull: ["$reviewer.name", "Verified buyer"] },
+        createdAt: 1,
+      },
+    },
+  ]).toArray();
+}
+
 listingRoutes.get("/:listingId", async (request, response, next) => {
   try {
     const listingId = validId(request.params.listingId);
     if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
     const [listing] = await publicListingRows({ _id: listingId, status: "approved" }, 1);
     if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
-    response.json({ listing });
+    response.json({ listing: { ...listing, reviews: await verifiedListingReviews(listingId) } });
   } catch (error) { next(error); }
 });

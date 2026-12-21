@@ -1,6 +1,6 @@
-import Image from "next/image";
 import Link from "next/link";
-import type { PublicListing } from "@/lib/public-api";
+import { type PublicListing } from "@/lib/public-api";
+import { ListingImage } from "./listing-image";
 
 const money = (value: number) => `${value.toFixed(2)} BDT`;
 
@@ -9,9 +9,7 @@ export function ListingCard({ listing }: { listing: PublicListing }) {
     <article className="group h-full overflow-hidden rounded-[1.35rem] border border-stone-200/80 bg-white shadow-[0_5px_25px_rgba(42,52,43,0.045)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_16px_40px_rgba(42,52,43,0.12)]">
       <Link href={`/listings/${listing.id}`} className="flex h-full flex-col" aria-label={`View details for ${listing.title}`}>
         <div className="relative aspect-[4/3] overflow-hidden bg-stone-100">
-          {listing.images[0] ? (
-            <Image src={listing.images[0]} alt={listing.title} fill unoptimized sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw" className="object-cover transition duration-500 group-hover:scale-[1.04]" />
-          ) : <div className="grid h-full place-items-center text-sm font-medium text-stone-400">Image unavailable</div>}
+          <ListingImage src={listing.images?.[0]} alt={listing.title} fill sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw" className="object-cover transition duration-500 group-hover:scale-[1.04]" />
           <span className="absolute left-3 top-3 rounded-full bg-white/95 px-3 py-1 text-[11px] font-bold capitalize tracking-wide text-stone-700 shadow-sm">{listing.condition}</span>
         </div>
         <div className="flex flex-1 flex-col p-5">

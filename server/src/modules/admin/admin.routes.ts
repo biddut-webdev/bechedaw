@@ -467,7 +467,7 @@ adminRoutes.get("/listings", async (request, response, next) => {
       if (!["pending", "approved", "rejected", "sold", "active"].includes(request.query.status)) {
         response.status(400).json({ error: "Invalid listing status filter." }); return;
       }
-      filter.status = request.query.status;
+      filter.status = request.query.status === "active" ? { $in: ["approved", "active"] } : request.query.status;
     }
     if (typeof request.query.categoryId === "string") {
       const categoryId = validId(request.query.categoryId);
@@ -535,6 +535,10 @@ adminRoutes.delete("/listings/:listingId", async (request, response, next) => {
     if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
     const result = await collection.deleteOne({ _id: listingId });
     if (!result.deletedCount) { response.status(404).json({ error: "Listing not found." }); return; }
+    await getMongoDatabase().collection("users").updateMany(
+      { wishlist: listingId },
+      [{ $set: { wishlist: { $filter: { input: { $ifNull: ["$wishlist", []] }, as: "item", cond: { $ne: ["$$item", listingId] } } } } }],
+    );
     if (Array.isArray(listing.images) && listing.images.length) {
       await removeListingImages(listing.images as string[]).catch(() => undefined);
     }
