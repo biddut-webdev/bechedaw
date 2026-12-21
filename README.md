@@ -22,12 +22,12 @@ Use the existing Admin, Buyer, and approved Seller test accounts for submission 
 
 - Email/password registration and login with BetterAuth plus JWT-authenticated API requests, role checks, and ownership checks.
 - Public home, browse, category, listing-detail, about, contact, terms, assistant, login, register, and custom 404/unauthorized pages.
-- Buyer dashboard: overview, orders and order details, reviews, profile editing, become-seller application, checkout, and notifications.
+- Buyer dashboard: overview, orders and order details, reviews, profile editing, become-seller application, checkout, wishlist, and notifications.
 - Seller dashboard: overview, listing management with image uploads, sales, purchases, profile, and shipment updates.
 - Admin dashboard: overview, user/seller management, listing moderation and featured flags, category management, order/transaction views, review moderation, and seller-application review.
 - Server-side search, category/price/condition/location filters, sorting, and pagination over MongoDB.
 - Purchase and payment flow with server-derived order amounts, non-positive amount rejection, Stripe's native minimum-charge errors, atomic listing-`sold` transitions (preventing duplicate purchases), Stripe Checkout sessions with idempotency keys, signature-verified Stripe webhooks, safe cancel-and-retry session expiration, server-side Checkout Session reconciliation when webhooks are delayed, payment history, and text receipts. The browser return URL never marks an order paid without backend verification.
-- Review eligibility/uniqueness rules and admin moderation.
+- Review eligibility/uniqueness rules, admin moderation, and verified-review seller trust on listing details.
 - Grounded AI assistant backed by Gemini (backend-only key) with public-catalog recommendations.
 - Shared feedback primitives: skeletons/spinners, toasts, confirmation dialogs, empty/error/retry states, notification bell, and responsive dashboard layout.
 
