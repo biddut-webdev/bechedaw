@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { getBusinessIdentity, type BusinessIdentity } from "@/lib/api";
 import { authClient } from "@/lib/auth-client";
 import { toast } from "@/lib/toast";
@@ -35,6 +35,53 @@ export function SiteHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement>(null);
+  const mobileMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (profileMenuRef.current?.contains(target)) return;
+      setMenuOpen(false);
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (mobileMenuRef.current?.contains(target) || mobileMenuButtonRef.current?.contains(target)) return;
+      setMobileOpen(false);
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setMobileOpen(false);
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileOpen]);
 
   useEffect(() => {
     if (!session) return;
@@ -102,7 +149,7 @@ export function SiteHeader() {
           {isPending || (session && !currentIdentity) ? (
             <span className="h-9 w-24 animate-pulse rounded-full bg-stone-200" aria-label="Loading account" />
           ) : currentIdentity ? (
-            <div className="relative">
+            <div ref={profileMenuRef} className="relative">
               <button type="button" onClick={() => setMenuOpen((open) => !open)} aria-expanded={menuOpen} aria-haspopup="menu" className="flex items-center gap-2 rounded-full border border-stone-200 bg-white p-1 pr-3 text-left hover:border-emerald-700">
                 <HeaderAvatar identity={currentIdentity} />
                 <span className="max-w-28 truncate text-sm font-semibold text-stone-800">{currentIdentity.name}</span>
@@ -118,13 +165,13 @@ export function SiteHeader() {
           )}
         </div>
 
-        <button type="button" aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={mobileOpen} onClick={() => setMobileOpen((open) => !open)} className="ml-auto grid h-10 w-10 place-items-center rounded-full border border-stone-200 text-stone-800 hover:bg-stone-100 xl:hidden">
+        <button ref={mobileMenuButtonRef} type="button" aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={mobileOpen} onClick={() => setMobileOpen((open) => !open)} className="ml-auto grid h-10 w-10 place-items-center rounded-full border border-stone-200 text-stone-800 hover:bg-stone-100 xl:hidden">
           {mobileOpen ? <span aria-hidden="true" className="text-2xl leading-none">×</span> : <span aria-hidden="true" className="text-xl leading-none">☰</span>}
         </button>
       </div>
 
       {mobileOpen && (
-        <div className="border-t border-stone-200 bg-[#fffdf9] px-4 pb-5 pt-4 xl:hidden">
+        <div ref={mobileMenuRef} className="border-t border-stone-200 bg-[#fffdf9] px-4 pb-5 pt-4 xl:hidden">
           <form onSubmit={search} role="search" className="mb-4 flex items-center rounded-xl border border-stone-200 bg-white px-3">
             <input name="q" aria-label="Search listings" placeholder="Search listings" className="min-w-0 flex-1 bg-transparent py-3 text-sm outline-none" />
             <button aria-label="Search" className="text-emerald-800">⌕</button>
