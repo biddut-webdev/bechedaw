@@ -25,6 +25,7 @@ export interface PublicListing {
   condition: string;
   location: string;
   images: string[];
+  views: number;
   createdAt: string;
 }
 
