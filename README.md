@@ -10,13 +10,15 @@ Bechedaw.com is a full-stack community marketplace for buying and selling pre-ow
 
 ### Test credentials
 
-Use the existing Admin, Buyer, and approved Seller test accounts for submission review. Their account emails and passwords are supplied privately with the submission and are intentionally not stored in this repository. Never commit real passwords or API keys:
+The live deployment includes the following disposable QA test accounts for Admin, Buyer, and approved Seller review. They are test-only accounts created for assignment verification and must not be reused for real accounts. Never commit real user passwords or API keys to the repository:
 
-| Role | Account | Password |
+| Role | Email | Password |
 | --- | --- | --- |
-| Admin | Existing Admin test account — `[PLACEHOLDER — email supplied privately]` | `[PLACEHOLDER — supplied privately]` |
-| User (Buyer) | Existing Buyer test account — `[PLACEHOLDER — email supplied privately]` | `[PLACEHOLDER — supplied privately]` |
-| Seller (Approved) | Existing approved Seller test account — `[PLACEHOLDER — email supplied privately]` | `[PLACEHOLDER — supplied privately]` |
+| Admin | `qa.admin@bechedaw.test` | `BdQA-Admin-2026!9x7K` |
+| User (Buyer) | `qa.buyer@bechedaw.test` | `BdQA-Buyer-2026!4m2P` |
+| Seller (Approved) | `qa.seller@bechedaw.test` | `BdQA-Seller-2026!8v5R` |
+
+These accounts were verified against the hosted API and browser flows, including role-based access boundaries, private-route refresh persistence, and Stripe Test Mode checkout. The existing production Admin account remains separate; the QA accounts are isolated test identities with no access to other users' private data beyond the Admin role's normal dashboard scope.
 
 ## Key features
 
@@ -26,7 +28,7 @@ Use the existing Admin, Buyer, and approved Seller test accounts for submission 
 - Seller dashboard: overview, listing management with image uploads, sales, purchases, profile, and shipment updates.
 - Admin dashboard: overview, user/seller management, listing moderation and featured flags, category management, order/transaction views, review moderation, and seller-application review.
 - Server-side search, category/price/condition/location filters, sorting, and pagination over MongoDB.
-- Purchase and payment flow with server-derived order amounts, non-positive amount rejection, Stripe's native minimum-charge errors, atomic listing-`sold` transitions (preventing duplicate purchases), Stripe Checkout sessions with idempotency keys, signature-verified Stripe webhooks, safe cancel-and-retry session expiration, server-side Checkout Session reconciliation when webhooks are delayed, payment history, and text receipts. The browser return URL never marks an order paid without backend verification.
+- Purchase and payment flow with server-derived order amounts, non-positive amount rejection, Stripe's native minimum-charge errors, atomic listing-`sold` transitions (preventing duplicate purchases), Stripe Checkout sessions with idempotency keys, a backend Checkout Session callback route, signature-verified Stripe webhooks, safe cancel-and-retry session expiration, server-side Checkout Session reconciliation when webhooks are delayed, payment history, and text receipts. The browser return URL never marks an order paid without backend verification.
 - Review eligibility/uniqueness rules, admin moderation, and verified-review seller trust on listing details.
 - Grounded AI assistant backed by Gemini (backend-only key) with public-catalog recommendations.
 - Shared feedback primitives: skeletons/spinners, toasts, confirmation dialogs, empty/error/retry states, notification bell, and responsive dashboard layout.
@@ -72,9 +74,9 @@ npm --prefix server start
 **Server (`server/.env` or deployment environment)**
 
 - `PORT` — API port (default `4000`).
-- `CLIENT_ORIGIN` — allowed frontend origin; used by CORS, BetterAuth trusted origins, and Stripe Checkout success/cancel return URLs.
+- `CLIENT_ORIGIN` — allowed frontend origin; used by CORS, BetterAuth trusted origins, and Stripe Checkout cancellation return URLs.
 - `MONGODB_URI` — MongoDB connection URI.
-- `BETTER_AUTH_URL` — API public origin, no path/query/fragment.
+- `BETTER_AUTH_URL` — API public origin, no path/query/fragment; also used for the Stripe Checkout success callback (`GET /api/payments/callback?session_id={CHECKOUT_SESSION_ID}`).
 - `BETTER_AUTH_SECRET` — random secret of at least 32 characters.
 - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` - server-side Cloudinary credentials for private listing image storage. `CLOUDINARY_URL` (`cloudinary://<api_key>:<api_secret>@<cloud_name>`) is accepted as an alternative.
 - `LISTING_IMAGE_DIR` - optional private local directory for listing images when Cloudinary is not configured outside production (default `server/private-listing-images`). Production requires Cloudinary credentials and fails closed with `503` when they are missing.
@@ -90,7 +92,7 @@ Production notes:
 - Mount a persistent volume for `SELLER_DOCUMENT_DIR`; local disk in ephemeral hosts will lose seller documents on redeploy.
 - Keep `GEMINI_API_KEY`, MongoDB credentials, BetterAuth secret, Stripe keys/webhook secret, and Cloudinary credentials server-side only. Never prefix them with `NEXT_PUBLIC_`.
 - Configure Stripe to send webhooks to `POST /api/payments/webhook` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and `checkout.session.expired`, and set the endpoint's signing secret as `STRIPE_WEBHOOK_SECRET`. For local Test Mode testing, run `stripe listen --forward-to http://localhost:4000/api/payments/webhook` and copy the printed `whsec_...` secret into `server/.env`. The raw request body is verified before any payment or order state changes.
-- Stripe Checkout success returns the buyer to the order page with `?payment=verification-pending`; cancellation returns with `?payment=cancel`. Both are display notices only: payment status is updated solely after backend verification via webhook or `POST /api/payments/orders/:orderId/reconcile`, and cancelled attempts can be expired safely via `POST /api/payments/orders/:orderId/cancel` for immediate retry.
+- Stripe Checkout success redirects to the backend callback `GET /api/payments/callback?session_id={CHECKOUT_SESSION_ID}` (built from `BETTER_AUTH_URL`). The backend retrieves and verifies the Checkout Session directly with Stripe, records verified paid/failed state when applicable, and redirects to the buyer order page with `?payment=success`, `?payment=verification-failed`, `?payment=fail`, or `?payment=verification-pending`; cancellation returns directly with `?payment=cancel`. These query notices are display-only: payment status is updated solely after backend verification via the callback, signed webhook, or `POST /api/payments/orders/:orderId/reconcile`, and open/cancelled attempts can be expired safely via `POST /api/payments/orders/:orderId/cancel` for immediate retry.
 - The client and server are independently deployable. Configure client rewrites/redirects or hosting fallback so every App Router route directly loads/refreshes correctly.
 
 ## Verification
