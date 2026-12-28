@@ -234,6 +234,38 @@ test("S10 backend search, validation, profile update, and notification workflows
       assert.match(invalid.body.error, pattern);
     }
 
+    // R234: public listing detail increments views only for an approved listing in an active category.
+    const rejectedViewListingId = new ObjectId();
+    const soldViewListingId = new ObjectId();
+    await database.collection("listings").insertMany([
+      { _id: rejectedViewListingId, title: "Rejected View Camera", description: "Rejected fixture", price: 10, categoryId: activeCategoryId, condition: "used", location: "Dhaka", images: [], sellerId: seller.user._id, status: "rejected", isFeatured: false, views: 40, createdAt: day(11), updatedAt: day(11) },
+      { _id: soldViewListingId, title: "Sold View Camera", description: "Sold fixture", price: 10, categoryId: activeCategoryId, condition: "used", location: "Dhaka", images: [], sellerId: seller.user._id, status: "sold", isFeatured: false, views: 41, createdAt: day(12), updatedAt: day(12) },
+    ]);
+    const alphaInitialViews = (await database.collection("listings").findOne({ _id: listingIds.alpha })).views;
+    const alphaDetail = await call(`/api/listings/${listingIds.alpha}`);
+    assert.equal(alphaDetail.status, 200, JSON.stringify(alphaDetail.body));
+    assert.equal(alphaDetail.body.listing.views, alphaInitialViews + 1);
+    const alphaDetailAgain = await call(`/api/listings/${listingIds.alpha}`);
+    assert.equal(alphaDetailAgain.status, 200, JSON.stringify(alphaDetailAgain.body));
+    assert.equal(alphaDetailAgain.body.listing.views, alphaInitialViews + 2);
+    assert.equal((await database.collection("listings").findOne({ _id: listingIds.alpha })).views, alphaInitialViews + 2);
+    const alphaInSearch = await call("/api/listings?q=Alpha%20Camera");
+    assert.equal(alphaInSearch.body.listings.find((listing) => listing.id === listingIds.alpha.toString()).views, alphaInitialViews + 2);
+    for (const [label, id, initialViews] of [
+      ["inactive-category approved listing", hiddenListingId, 999],
+      ["pending listing", pendingListingId, 999],
+      ["rejected listing", rejectedViewListingId, 40],
+      ["sold listing", soldViewListingId, 41],
+    ]) {
+      const response = await call(`/api/listings/${id}`);
+      assert.equal(response.status, 404, `${label} detail should remain hidden`);
+      assert.equal((await database.collection("listings").findOne({ _id: id })).views, initialViews, `${label} views must not increment`);
+    }
+    const missingDetail = await call(`/api/listings/${new ObjectId()}`);
+    assert.equal(missingDetail.status, 404);
+    const invalidDetail = await call("/api/listings/not-an-object-id");
+    assert.equal(invalidDetail.status, 404);
+
     // R298-R300: listing creation validates price, category, images, and required fields server-side.
     const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
     const validListingBody = (title) => ({

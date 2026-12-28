@@ -3,7 +3,7 @@ import { Router, type RequestHandler } from "express";
 import Stripe from "stripe";
 import { ObjectId, type Document } from "mongodb";
 import { createMongoClient, getMongoDatabase } from "../../config/mongodb.ts";
-import { getClientOrigin, getStripeSecretKey, getStripeWebhookSecret } from "../../config/env.ts";
+import { getBetterAuthUrl, getClientOrigin, getStripeSecretKey, getStripeWebhookSecret } from "../../config/env.ts";
 import { authenticate } from "../../middleware/authenticate.ts";
 import { authorizeRole } from "../../middleware/authorizeRole.ts";
 
@@ -387,6 +387,44 @@ export const stripeWebhookHandler: RequestHandler = async (request, response, ne
   } catch (error) { next(error); }
 };
 
+paymentRoutes.get("/callback", async (request, response, next) => {
+  try {
+    const sessionId = typeof request.query.session_id === "string" ? request.query.session_id : "";
+    if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId)) {
+      response.status(400).json({ error: "Invalid payment callback session." });
+      return;
+    }
+    let session: Stripe.Checkout.Session;
+    try {
+      session = await stripeClient().checkout.sessions.retrieve(sessionId);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("not configured")) {
+        response.status(503).json({ error: "Online payments are not configured." });
+        return;
+      }
+      response.status(502).json({ error: "Could not verify the payment session with Stripe." });
+      return;
+    }
+    const metadata = checkoutMetadata(session);
+    if (!metadata || !validObjectId(metadata.orderId)) {
+      response.status(400).json({ error: "Payment callback could not be verified." });
+      return;
+    }
+    const orderId = metadata.orderId;
+    if (session.payment_status === "paid") {
+      const result = await verifyAndRecord(session);
+      response.redirect(302, clientOrderUrl(orderId, result.success ? "success" : "verification-failed"));
+      return;
+    }
+    if (session.status === "expired") {
+      await recordFailedPayment(session);
+      response.redirect(302, clientOrderUrl(orderId, "fail"));
+      return;
+    }
+    response.redirect(302, clientOrderUrl(orderId, "verification-pending"));
+  } catch (error) { next(error); }
+});
+
 paymentRoutes.post("/orders/:orderId", authenticate, authorizeRole("user", "seller"), async (request, response, next) => {
   try {
     const orderId = validObjectId(request.params.orderId);
@@ -467,7 +505,7 @@ paymentRoutes.post("/orders/:orderId", authenticate, authorizeRole("user", "sell
         client_reference_id: orderId.toString(),
         metadata: { orderId: orderId.toString(), transactionId },
         payment_intent_data: { metadata: { orderId: orderId.toString(), transactionId } },
-        success_url: clientOrderUrl(orderId.toString(), "verification-pending"),
+        success_url: `${getBetterAuthUrl()}/api/payments/callback?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: clientOrderUrl(orderId.toString(), "cancel"),
       }, { idempotencyKey: `checkout-session-${transactionId}` });
     } catch (error) {

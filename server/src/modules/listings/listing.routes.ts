@@ -119,6 +119,7 @@ export async function mapPublicListings(rawListings: Document[]) {
       category: { id: category._id.toString(), name: category.name }, condition: listing.condition,
       location: listing.location,
       images: listingImageUrls(listing.images),
+      views: typeof listing.views === "number" ? listing.views : 0,
       createdAt: listing.createdAt,
     };
   });
@@ -409,7 +410,26 @@ listingRoutes.get("/:listingId", async (request, response, next) => {
   try {
     const listingId = validId(request.params.listingId);
     if (!listingId) { response.status(404).json({ error: "Listing not found." }); return; }
-    const [listing] = await publicListingRows({ _id: listingId, status: "approved" }, 1);
+    const db = getMongoDatabase();
+    const listed = await db.collection("listings").findOne(
+      { _id: listingId, status: "approved" },
+      { projection: { categoryId: 1 } },
+    );
+    if (!listed || !(listed.categoryId instanceof ObjectId)) {
+      response.status(404).json({ error: "Listing not found." }); return;
+    }
+    const activeCategory = await db.collection("categories").findOne(
+      { _id: listed.categoryId, isActive: true },
+      { projection: { _id: 1 } },
+    );
+    if (!activeCategory) { response.status(404).json({ error: "Listing not found." }); return; }
+    const updated = await db.collection("listings").findOneAndUpdate(
+      { _id: listingId, status: "approved", categoryId: listed.categoryId },
+      { $inc: { views: 1 } },
+      { returnDocument: "after" },
+    );
+    if (!updated) { response.status(404).json({ error: "Listing not found." }); return; }
+    const [listing] = await mapPublicListings([updated]);
     if (!listing) { response.status(404).json({ error: "Listing not found." }); return; }
     response.json({ listing: { ...listing, reviews: await verifiedListingReviews(listingId) } });
   } catch (error) { next(error); }

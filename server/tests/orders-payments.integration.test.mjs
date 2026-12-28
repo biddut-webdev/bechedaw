@@ -198,6 +198,7 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
     const raceListingId = new ObjectId();
     const reconcileListingId = new ObjectId();
     const cancelPaidListingId = new ObjectId();
+    const callbackFailListingId = new ObjectId();
     await database.collection("categories").insertOne({ _id: categoryId, name: "S6 category", description: "", image: "", isActive: true, createdAt: new Date() });
     await database.collection("listings").insertMany([
       { _id: listingId, title: "Verified amount test item", description: "", price: 80, categoryId, condition: "used", location: "Dhaka", images: [], sellerId: seller.user._id, status: "approved", isFeatured: false, views: 0, createdAt: new Date(), updatedAt: new Date() },
@@ -210,6 +211,7 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
       { _id: raceListingId, title: "Concurrent race item", description: "", price: 90, categoryId, condition: "used", location: "Dhaka", images: [], sellerId: seller.user._id, status: "approved", isFeatured: false, views: 0, createdAt: new Date(), updatedAt: new Date() },
       { _id: reconcileListingId, title: "Reconcile payment item", description: "", price: 85, categoryId, condition: "used", location: "Dhaka", images: [], sellerId: seller.user._id, status: "approved", isFeatured: false, views: 0, createdAt: new Date(), updatedAt: new Date() },
       { _id: cancelPaidListingId, title: "Already paid on cancel item", description: "", price: 95, categoryId, condition: "used", location: "Dhaka", images: [], sellerId: seller.user._id, status: "approved", isFeatured: false, views: 0, createdAt: new Date(), updatedAt: new Date() },
+      { _id: callbackFailListingId, title: "Callback verification item", description: "", price: 70, categoryId, condition: "used", location: "Dhaka", images: [], sellerId: seller.user._id, status: "approved", isFeatured: false, views: 0, createdAt: new Date(), updatedAt: new Date() },
     ]);
 
     const shippingAddress = { name: "S6 Buyer", phone: "+8801000000000", address: "12 Test Road", city: "Dhaka", postalCode: "1200", country: "Bangladesh" };
@@ -279,7 +281,7 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
     assert.equal(stripeRequest.headers.get("idempotency-key"), `checkout-session-${firstTransaction}`);
     const pendingStoredPayment = await database.collection("payments").findOne({ transactionId: firstTransaction });
     assert.match(pendingStoredPayment.gatewayResponse.sessionId, /^cs_test_/);
-    assert.match(stripeRequest.body.get("success_url"), new RegExp(`/dashboard/user/orders/${orderId}\\?payment=verification-pending$`));
+    assert.equal(stripeRequest.body.get("success_url"), `${origin}/api/payments/callback?session_id={CHECKOUT_SESSION_ID}`);
     assert.match(stripeRequest.body.get("cancel_url"), new RegExp(`/dashboard/user/orders/${orderId}\\?payment=cancel$`));
     assert.equal(JSON.stringify(initiated.body).includes(stripeSecretKey), false);
     assert.equal(JSON.stringify(initiated.body).includes(stripeWebhookSecret), false);
@@ -750,6 +752,39 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
     assert.equal(sixtyPay.body.payment.amount, 60, "checkout uses the stored listing price");
     assert.equal(stripeCheckoutRequests.length, reqCountBeforeSixty + 1);
     assert.equal(stripeCheckoutRequests.at(-1).body.get("line_items[0][price_data][unit_amount]"), "6000");
+    const sixtyPaymentDoc = await database.collection("payments").findOne({ transactionId: sixtyPay.body.payment.transactionId });
+    const sixtySessionId = sixtyPaymentDoc.gatewayResponse.sessionId;
+    assert.equal((await call("/api/payments/callback")).status, 400);
+    assert.equal((await call("/api/payments/callback?session_id=not-a-session")).status, 400);
+    assert.equal((await call("/api/payments/callback?session_id=cs_unknown_session")).status, 502);
+    const pendingCallback = await call(`/api/payments/callback?session_id=${sixtySessionId}`);
+    assert.equal(pendingCallback.status, 302);
+    assert.equal(
+      pendingCallback.response.headers.get("location"),
+      `${process.env.CLIENT_ORIGIN}/dashboard/user/orders/${sixtyBdtOrder.body.order.id}?payment=verification-pending`,
+    );
+    assert.equal((await database.collection("orders").findOne({ _id: new ObjectId(sixtyBdtOrder.body.order.id) })).paymentStatus, "unpaid", "unpaid callback never marks an order paid");
+    stripeSessions.get(sixtySessionId).status = "complete";
+    stripeSessions.get(sixtySessionId).payment_status = "paid";
+    const paidCallback = await call(`/api/payments/callback?session_id=${sixtySessionId}`);
+    assert.equal(paidCallback.status, 302);
+    assert.equal(
+      paidCallback.response.headers.get("location"),
+      `${process.env.CLIENT_ORIGIN}/dashboard/user/orders/${sixtyBdtOrder.body.order.id}?payment=success`,
+    );
+    assert.equal((await database.collection("payments").findOne({ _id: sixtyPaymentDoc._id })).status, "paid");
+    const callbackOrder = await database.collection("orders").findOne({ _id: new ObjectId(sixtyBdtOrder.body.order.id) });
+    assert.equal(callbackOrder.status, "confirmed");
+    assert.equal(callbackOrder.paymentStatus, "paid");
+    assert.equal((await database.collection("listings").findOne({ _id: sixtyBdtListingId })).status, "sold");
+    const replayPaidCallback = await call(`/api/payments/callback?session_id=${sixtySessionId}`);
+    assert.equal(replayPaidCallback.status, 302);
+    assert.equal(
+      replayPaidCallback.response.headers.get("location"),
+      `${process.env.CLIENT_ORIGIN}/dashboard/user/orders/${sixtyBdtOrder.body.order.id}?payment=success`,
+      "callback replay is idempotent",
+    );
+    assert.equal(await database.collection("payments").countDocuments({ orderId: new ObjectId(sixtyBdtOrder.body.order.id), status: "paid" }), 1);
     const zeroOrder = await call("/api/orders", { method: "POST", token: buyer.token, body: { listingId: zeroListingId.toString(), shippingAddress } });
     assert.equal(zeroOrder.status, 201);
     assert.equal((await call(`/api/payments/orders/${zeroOrder.body.order.id}`, { method: "POST", token: buyer.token })).status, 409, "zero-amount order is rejected");
@@ -872,6 +907,39 @@ test("orders, verified Stripe payment, and role-scoped transaction workflows", {
     assert.equal(cancelPaidResult.body.verified, true, "cancel verifies and confirms instead of cancelling an already-paid session");
     assert.equal((await database.collection("orders").findOne({ _id: new ObjectId(cancelPaidOrder.body.order.id) })).paymentStatus, "paid");
     assert.equal((await database.collection("listings").findOne({ _id: cancelPaidListingId })).status, "sold");
+
+    const callbackFailOrder = await call("/api/orders", {
+      method: "POST", token: buyer.token, body: { listingId: callbackFailListingId.toString(), shippingAddress },
+    });
+    assert.equal(callbackFailOrder.status, 201, JSON.stringify(callbackFailOrder.body));
+    const callbackFailOrderId = callbackFailOrder.body.order.id;
+    const callbackFailInit = await call(`/api/payments/orders/${callbackFailOrderId}`, { method: "POST", token: buyer.token });
+    assert.equal(callbackFailInit.status, 201, JSON.stringify(callbackFailInit.body));
+    const callbackFailPayment = await database.collection("payments").findOne({ transactionId: callbackFailInit.body.payment.transactionId });
+    const callbackFailSessionId = callbackFailPayment.gatewayResponse.sessionId;
+    stripeSessions.get(callbackFailSessionId).status = "complete";
+    stripeSessions.get(callbackFailSessionId).payment_status = "paid";
+    stripeSessions.get(callbackFailSessionId).amount_total = 100;
+    const mismatchedCallback = await call(`/api/payments/callback?session_id=${callbackFailSessionId}`);
+    assert.equal(mismatchedCallback.status, 302);
+    assert.equal(
+      mismatchedCallback.response.headers.get("location"),
+      `${process.env.CLIENT_ORIGIN}/dashboard/user/orders/${callbackFailOrderId}?payment=verification-failed`,
+    );
+    assert.equal((await database.collection("payments").findOne({ _id: callbackFailPayment._id })).status, "pending");
+    assert.equal((await database.collection("orders").findOne({ _id: new ObjectId(callbackFailOrderId) })).paymentStatus, "unpaid");
+    assert.equal((await database.collection("listings").findOne({ _id: callbackFailListingId })).status, "approved", "mismatched callback never sells the listing");
+    stripeSessions.get(callbackFailSessionId).amount_total = 7000;
+    stripeSessions.get(callbackFailSessionId).payment_status = "unpaid";
+    stripeSessions.get(callbackFailSessionId).status = "expired";
+    const expiredCallback = await call(`/api/payments/callback?session_id=${callbackFailSessionId}`);
+    assert.equal(expiredCallback.status, 302);
+    assert.equal(
+      expiredCallback.response.headers.get("location"),
+      `${process.env.CLIENT_ORIGIN}/dashboard/user/orders/${callbackFailOrderId}?payment=fail`,
+    );
+    assert.equal((await database.collection("payments").findOne({ _id: callbackFailPayment._id })).status, "failed");
+    assert.equal((await database.collection("orders").findOne({ _id: new ObjectId(callbackFailOrderId) })).paymentStatus, "failed");
 
     const cancelledOrder = await call("/api/orders", { method: "POST", token: buyer.token, body: { listingId: cancelListingId.toString(), shippingAddress } });
     assert.equal(cancelledOrder.status, 201);
